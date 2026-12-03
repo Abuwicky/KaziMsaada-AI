@@ -857,6 +857,43 @@ class SkillAssessmentStoreTests(unittest.TestCase):
         self.assertIn("idx_skill_assessments_target", indexes)
         self.assertIn("idx_skill_assessment_responses_order", indexes)
 
+    def test_additive_snapshot_attempt_and_timing_columns_exist(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        try:
+            assessment_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(skill_assessments)"
+                )
+            }
+            response_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(skill_assessment_responses)"
+                )
+            }
+        finally:
+            connection.close()
+
+        self.assertTrue(
+            {"attempt_number", "question_snapshot_json", "time_spent_seconds"}
+            <= assessment_columns
+        )
+        self.assertIn("time_spent_seconds", response_columns)
+
+    def test_ai_question_snapshot_and_attempt_number_are_persisted(self) -> None:
+        plan = self.create_plan()
+        first = create_assessment(
+            self.profile["profile_id"], plan, db_path=self.db_path
+        )
+        self.assertEqual(first["attempt_number"], 1)
+        self.assertTrue(first["question_snapshot_json"])
+
+        second = create_assessment(
+            self.profile["profile_id"], plan, db_path=self.db_path
+        )
+        self.assertEqual(second["attempt_number"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

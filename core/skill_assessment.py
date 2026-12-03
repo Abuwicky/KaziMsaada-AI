@@ -33,6 +33,19 @@ STATUSES = (STATUS_IN_PROGRESS, STATUS_COMPLETED)
 MAX_RESPONSE_CHARS = 5000
 MIN_PRACTICAL_WORDS = 20
 
+DIFFICULTY_FOUNDATIONAL = "foundational"
+DIFFICULTY_INTERMEDIATE = "intermediate"
+DIFFICULTY_ADVANCED = "advanced"
+
+DIFFICULTY_WEIGHTS: dict[str, float] = {
+    "beginner": 1.0,
+    DIFFICULTY_FOUNDATIONAL: 1.0,
+    "intermediate": 1.5,
+    DIFFICULTY_INTERMEDIATE: 1.5,
+    "advanced": 2.0,
+    DIFFICULTY_ADVANCED: 2.0,
+}
+
 ASSESSMENT_TYPE_LABELS = {
     KNOWLEDGE: "Knowledge questions",
     PRACTICAL: "Practical exercises",
@@ -134,6 +147,7 @@ class AssessmentQuestion:
     options: tuple[AnswerOption, ...] = ()
     correct_option_id: str | None = None
     explanation: str = ""
+    ideal_response: str = ""
     marking_criteria: tuple[str, ...] = ()
     expected_elements: tuple[str, ...] = ()
 
@@ -1431,6 +1445,7 @@ def evaluate_practical_response(
             "marking_criteria": list(question.marking_criteria),
             "expected_elements": list(question.expected_elements),
             "word_count": word_count,
+            "ideal_response": question.ideal_response,
             "message": (
                 "This practical response is not automatically scored. Review it "
                 "against the marking criteria and expected elements. It is "
@@ -1440,11 +1455,29 @@ def evaluate_practical_response(
     }
 
 
+def difficulty_weight(difficulty: str | None) -> float:
+    """Return the deterministic weight for a question difficulty label."""
+
+    return DIFFICULTY_WEIGHTS.get(str(difficulty or "").strip().lower(), 1.0)
+
+
 def score_to_percentage(correct: int, total: int) -> int | None:
     if total <= 0:
         return None
     bounded_correct = max(0, min(int(correct), int(total)))
     return int(round(100 * bounded_correct / int(total)))
+
+
+def score_to_weighted_percentage(
+    earned_weight: float,
+    total_weight: float,
+) -> float | None:
+    """Convert weighted points to a 0-100 percentage."""
+
+    if total_weight <= 0:
+        return None
+    bounded = max(0.0, min(float(earned_weight), float(total_weight)))
+    return round(100.0 * bounded / float(total_weight), 2)
 
 
 def proficiency_band(score: int | float | None) -> dict[str, Any] | None:
@@ -1621,6 +1654,10 @@ def build_result_summary(
                     or (question.expected_elements if question else ())
                 ),
                 "word_count": int(feedback.get("word_count") or 0),
+                "ideal_response": str(
+                    feedback.get("ideal_response")
+                    or (question.ideal_response if question else "")
+                ),
                 "scored": False,
             }
         )
@@ -1705,6 +1742,66 @@ def build_result_summary(
         "message": message,
         "disclaimer": DISCLAIMER,
     }
+
+
+def serialize_question(question: AssessmentQuestion) -> dict[str, Any]:
+    """Serialize a question so an assessment keeps its exact wording."""
+
+    return {
+        "question_id": question.question_id,
+        "skill_id": question.skill_id,
+        "skill_label": question.skill_label,
+        "category": question.category,
+        "question_type": question.question_type,
+        "difficulty": question.difficulty,
+        "question": question.question,
+        "options": [
+            {"option_id": option.option_id, "text": option.text}
+            for option in question.options
+        ],
+        "correct_option_id": question.correct_option_id,
+        "explanation": question.explanation,
+        "ideal_response": question.ideal_response,
+        "marking_criteria": list(question.marking_criteria),
+        "expected_elements": list(question.expected_elements),
+    }
+
+
+def question_from_snapshot(data: Mapping[str, Any]) -> AssessmentQuestion:
+    """Rebuild a question from the JSON snapshot stored with an assessment."""
+
+    raw_options = data.get("options") or ()
+    options = tuple(
+        AnswerOption(
+            option_id=str(item.get("option_id", "")),
+            text=str(item.get("text", "")),
+        )
+        for item in raw_options
+        if isinstance(item, Mapping)
+    )
+    return AssessmentQuestion(
+        question_id=str(data["question_id"]),
+        skill_id=str(data["skill_id"]),
+        skill_label=str(data["skill_label"]),
+        category=str(data["category"]),
+        question_type=str(data["question_type"]),
+        difficulty=str(data.get("difficulty") or "beginner"),
+        question=str(data["question"]),
+        options=options,
+        correct_option_id=(
+            str(data["correct_option_id"])
+            if data.get("correct_option_id") is not None
+            else None
+        ),
+        explanation=str(data.get("explanation") or ""),
+        ideal_response=str(data.get("ideal_response") or ""),
+        marking_criteria=tuple(
+            str(item) for item in (data.get("marking_criteria") or ())
+        ),
+        expected_elements=tuple(
+            str(item) for item in (data.get("expected_elements") or ())
+        ),
+    )
 
 
 def validate_assessment_bank() -> None:
@@ -1807,6 +1904,10 @@ __all__ = [
     "COMBINED",
     "CONTENT_VERSION",
     "CareerArea",
+    "DIFFICULTY_ADVANCED",
+    "DIFFICULTY_FOUNDATIONAL",
+    "DIFFICULTY_INTERMEDIATE",
+    "DIFFICULTY_WEIGHTS",
     "DISCLAIMER",
     "KNOWLEDGE",
     "MAX_RESPONSE_CHARS",
@@ -1829,12 +1930,16 @@ __all__ = [
     "TARGET_TYPES",
     "build_plan",
     "build_result_summary",
+    "difficulty_weight",
     "evaluate_practical_response",
     "get_career_area",
     "get_question",
     "get_skill",
     "proficiency_band",
+    "question_from_snapshot",
     "score_knowledge_question",
     "score_to_percentage",
+    "score_to_weighted_percentage",
+    "serialize_question",
     "validate_assessment_bank",
 ]

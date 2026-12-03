@@ -107,14 +107,16 @@ def render_settings_page(profiles: list[dict]) -> None:
               <div class="km-privacy-row">
                 <span class="km-status-dot"></span>
                 <div><strong>AI is optional and scoped.</strong>
-                <p>If AI practice features are enabled, only the interview practice
-                details needed for that action are sent to the configured provider.
-                Profile and CV documents are not sent.</p></div>
+                <p>If AI practice features are enabled, only the details needed for
+                that action are sent to the configured provider. AI-tailored
+                assessments send the selected area or skill, method, and an inferred
+                experience band, never profile text, a skills list, a CV, or
+                assessment answers.</p></div>
               </div>
               <div class="km-privacy-row">
                 <span class="km-status-dot"></span>
                 <div><strong>You control exports and deletion.</strong>
-                <p>An export is created only when you click the download button.
+                <p>An export is generated only when you click Prepare data export.
                 Delete removes your profiles, practice history, bookings and CV
                 files from this workspace.</p></div>
               </div>
@@ -129,17 +131,34 @@ def render_settings_page(profiles: list[dict]) -> None:
             "history, bookings and CV draft details. Store it somewhere private "
             "and delete it when it is no longer needed."
         )
-        export_payload = export_owner_data()
-        export = json.dumps(export_payload, indent=2, ensure_ascii=False).encode("utf-8")
-        st.download_button(
-            "Download my data as JSON",
-            data=export,
-            file_name="kazimsaada_my_data_export.json",
-            mime="application/json",
-            key="settings_export_all",
-        )
-        if not profiles:
-            st.caption("The export currently contains no saved profiles.")
+        export_key = "settings_export_payload"
+        if st.button("Prepare data export", key="settings_prepare_export"):
+            with st.spinner("Preparing your data export..."):
+                st.session_state[export_key] = export_owner_data()
+
+        export_payload = st.session_state.get(export_key)
+        if export_payload is None:
+            st.caption(
+                "The export is generated only when you click Prepare data export. "
+                "Prepare it again after making changes."
+            )
+        else:
+            export = json.dumps(
+                export_payload, indent=2, ensure_ascii=False
+            ).encode("utf-8")
+            st.download_button(
+                "Download my data as JSON",
+                data=export,
+                file_name="kazimsaada_my_data_export.json",
+                mime="application/json",
+                key="settings_export_all",
+            )
+            st.caption(
+                f"Export prepared {export_payload.get('exported_at', '')}. "
+                "Prepare it again to include newer changes."
+            )
+            if not profiles:
+                st.caption("The export currently contains no saved profiles.")
 
         sub_section("Delete my data")
         st.warning(

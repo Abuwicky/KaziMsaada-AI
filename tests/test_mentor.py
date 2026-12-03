@@ -281,6 +281,11 @@ class MentorApplicationTests(MentorTestBase):
             get_public_mentor(pending["application_id"], db_path=self.db_path), None
         )
 
+    def test_public_directory_escapes_sql_wildcards(self):
+        self.approved_mentor()
+        self.assertEqual(list_public_mentors("%", db_path=self.db_path), [])
+        self.assertEqual(list_public_mentors("_", db_path=self.db_path), [])
+
     def test_mentor_profile_update_is_visible_publicly(self):
         result = self.approved_mentor()
         mentor = result["mentor"]
@@ -402,6 +407,19 @@ class MentorAvailabilityTests(MentorTestBase):
             create_availability(
                 mentor["mentor_id"],
                 to_utc_iso(datetime.now(timezone.utc) - timedelta(days=1)),
+                30,
+                db_path=self.db_path,
+            )
+
+    def test_update_rejects_a_slot_more_than_a_year_away(self):
+        mentor = self.approved_mentor()["mentor"]
+        slot = self.make_slot(mentor["mentor_id"])
+        far_future = datetime.now(timezone.utc) + timedelta(days=400)
+        with self.assertRaises(MentorValidationError):
+            update_availability(
+                mentor["mentor_id"],
+                slot["slot_id"],
+                to_utc_iso(far_future),
                 30,
                 db_path=self.db_path,
             )

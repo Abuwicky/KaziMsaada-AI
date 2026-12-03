@@ -104,26 +104,76 @@ def _has_phrase(text: str, phrase: str) -> bool:
     return re.search(pattern, text, re.IGNORECASE) is not None
 
 
+def _cv_sources(document: dict) -> list[dict[str, str]]:
+    sources: list[dict[str, str]] = []
+
+    def add(section: str, text: str, strength: str) -> None:
+        cleaned = _clean_text(text)
+        if cleaned:
+            sources.append(
+                {"section": section, "text": cleaned, "strength": strength}
+            )
+
+    add("Professional summary", document.get("summary", ""), "context")
+    for section, key, strength in (
+        ("Skills", "skills", "direct"),
+        ("Education", "education", "context"),
+        ("Projects", "projects", "direct"),
+        ("Volunteering", "volunteering", "direct"),
+        ("Certifications", "certifications", "direct"),
+        ("Languages", "languages", "direct"),
+    ):
+        for item in document.get(key, []):
+            add(section, str(item), strength)
+
+    for entry in document.get("experience", []):
+        title = str(entry.get("job_title", "")).strip()
+        organisation = str(entry.get("organisation", "")).strip()
+        heading = " — ".join(value for value in (title, organisation) if value)
+        for item in (title, organisation):
+            if item:
+                add(f"Work experience: {heading}", item, "context")
+        for responsibility in entry.get("responsibilities", []):
+            add(
+                f"Work experience: {heading}",
+                str(responsibility),
+                "direct",
+            )
+
+    return sources
+
+
 def _cv_text(profile: dict, cv_data: dict) -> str:
     document = build_cv_document(profile, cv_data)
-    chunks = [
-        document.get("target_role", ""),
-        document.get("summary", ""),
-        " ".join(document.get("skills", [])),
-        " ".join(document.get("education", [])),
-        " ".join(document.get("projects", [])),
-        " ".join(document.get("volunteering", [])),
-        " ".join(document.get("certifications", [])),
+    return _document_text(document)
+
+
+def _document_text(document: dict) -> str:
+    return _clean_text(
+        " ".join(source["text"] for source in _cv_sources(document))
+    )
+
+
+def _requirement_evidence(document: dict, requirement: str) -> dict:
+    aliases = _skill_aliases(requirement)
+    matches = [
+        source
+        for source in _cv_sources(document)
+        if any(_has_phrase(source["text"], alias) for alias in aliases)
     ]
-    for entry in document.get("experience", []):
-        chunks.extend(
-            [
-                entry.get("job_title", ""),
-                entry.get("organisation", ""),
-                " ".join(entry.get("responsibilities", [])),
-            ]
-        )
-    return _clean_text(" ".join(chunks))
+    strength = (
+        "demonstrated"
+        if any(source["strength"] == "direct" for source in matches)
+        else "partial" if matches else "not shown"
+    )
+    return {
+        "requirement": requirement,
+        "status": strength,
+        "sources": [
+            {"section": source["section"], "text": source["text"]}
+            for source in matches[:5]
+        ],
+    }
 
 
 def _fallback_terms(job_ad: str, cv_text: str) -> tuple[list[str], list[str]]:
@@ -134,11 +184,10 @@ def _fallback_terms(job_ad: str, cv_text: str) -> tuple[list[str], list[str]]:
         if word.casefold() not in _STOPWORDS
         and not word.casefold().isdigit()
     )
-    cv_lower = cv_text.casefold()
     ordered = [word for word, _ in counts.most_common(30)]
     required = ordered[:12]
-    missing = [word for word in required if word not in cv_lower]
-    matched = [word for word in required if word in cv_lower]
+    missing = [word for word in required if not _has_phrase(cv_text, word)]
+    matched = [word for word in required if _has_phrase(cv_text, word)]
     return matched, missing
 
 
@@ -154,7 +203,8 @@ def analyse_job_ad(
     if not advert:
         return {"available": False}
 
-    cv_text = _cv_text(profile, cv_data)
+    document = build_cv_document(profile, cv_data)
+    cv_text = _document_text(document)
     aliases: dict[str, str] = {}
     for skill in known_skills or []:
         for alias in _skill_aliases(str(skill)):
@@ -171,11 +221,20 @@ def analyse_job_ad(
     if fallback:
         matched_terms, missing_terms = _fallback_terms(advert, cv_text)
         required = matched_terms + missing_terms
-        matched = matched_terms
-        missing = missing_terms
-    else:
-        matched = [skill for skill in required if _has_phrase(cv_text, skill)]
-        missing = [skill for skill in required if skill not in matched]
+    evidence = [
+        _requirement_evidence(document, requirement)
+        for requirement in required
+    ]
+    matched = [
+        item["requirement"]
+        for item in evidence
+        if item["status"] in {"demonstrated", "partial"}
+    ]
+    missing = [
+        item["requirement"]
+        for item in evidence
+        if item["status"] == "not shown"
+    ]
 
     coverage = round(100 * len(matched) / len(required)) if required else 0
     if coverage >= 75:
@@ -193,6 +252,7 @@ def analyse_job_ad(
         "required": required,
         "matched": matched,
         "missing": missing[:12],
+        "evidence": evidence,
         "score": coverage,
         "label": label,
         "fallback": fallback,

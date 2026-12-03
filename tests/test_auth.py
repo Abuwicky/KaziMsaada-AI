@@ -49,6 +49,18 @@ class AuthGateTests(unittest.TestCase):
         ), patch("core.auth.is_cloud_deployment", return_value=True):
             self.assertFalse(auth_required())
 
+    def test_string_require_auth_values_are_parsed(self) -> None:
+        with patch(
+            "core.auth._secret_section",
+            side_effect=_sections({"app": {"require_auth": "false"}}),
+        ), patch("core.auth.is_cloud_deployment", return_value=True):
+            self.assertFalse(auth_required())
+        with patch(
+            "core.auth._secret_section",
+            side_effect=_sections({"app": {"require_auth": "true"}}),
+        ), patch("core.auth.is_cloud_deployment", return_value=False):
+            self.assertTrue(auth_required())
+
     def test_owner_identity_is_stable_opaque_and_account_specific(self) -> None:
         first = owner_id_from_identity("person@example.com")
         again = owner_id_from_identity("person@example.com")

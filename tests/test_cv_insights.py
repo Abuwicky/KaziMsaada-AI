@@ -103,6 +103,52 @@ class JobAdMatchTests(unittest.TestCase):
         self.assertTrue(result["fallback"])
         self.assertIn("Do not add a keyword", result["note"])
 
+    def test_fallback_terms_match_whole_words_only(self) -> None:
+        cv_data = {**CV, "skills": ["Database management"]}
+        result = analyse_job_ad(
+            "We need data analysis and reporting.",
+            PROFILE,
+            cv_data,
+            [],
+        )
+        self.assertTrue(result["fallback"])
+        self.assertIn("data", result["missing"])
+        self.assertNotIn("data", result["matched"])
+
+    def test_skill_alias_counts_as_a_match(self) -> None:
+        cv_data = {
+            **CV,
+            "skills": ["Search engine optimisation (SEO)"],
+        }
+        result = analyse_job_ad(
+            "The role requires SEO and content reporting.",
+            PROFILE,
+            cv_data,
+            ["Search engine optimisation (SEO)"],
+        )
+        self.assertFalse(result["fallback"])
+        self.assertIn("Search engine optimisation (SEO)", result["matched"])
+
+    def test_evidence_map_distinguishes_direct_context_and_missing(self) -> None:
+        cv_data = {
+            **CV,
+            "summary": "Some exposure to networking through coursework.",
+        }
+        result = analyse_job_ad(
+            "The role needs Excel, networking and Windows.",
+            PROFILE,
+            cv_data,
+            ["Excel", "Networking", "Windows"],
+        )
+        evidence = {
+            item["requirement"]: item for item in result["evidence"]
+        }
+
+        self.assertEqual(evidence["Excel"]["status"], "demonstrated")
+        self.assertEqual(evidence["Excel"]["sources"][0]["section"], "Skills")
+        self.assertEqual(evidence["Networking"]["status"], "partial")
+        self.assertEqual(evidence["Windows"]["status"], "not shown")
+
 
 class StrengthAndCoachingTests(unittest.TestCase):
     def test_strength_score_is_bounded_and_actionable(self) -> None:
@@ -156,9 +202,37 @@ class DocxExportTests(unittest.TestCase):
             if name.endswith(".xml") or name.endswith(".rels"):
                 ElementTree.fromstring(package.read(name))
         document = package.read("word/document.xml").decode("utf-8")
-        self.assertIn("Jane Wanjiku Doe", document)
+        self.assertIn("Jane Wanjiku Doe".upper(), document)
         self.assertIn("ICT Support Officer", document)
         self.assertIn("Created with KaziMsaada AI", document)
+
+    def test_docx_preserves_selected_template_section_order_and_accent(self) -> None:
+        data = generate_cv_docx(
+            PROFILE,
+            CV,
+            accent="#315C42",
+            template="graduate",
+        )
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            document = package.read("word/document.xml").decode("utf-8")
+
+        self.assertIn('w:val="315C42"', document)
+        self.assertLess(
+            document.index("PROFESSIONAL SUMMARY"),
+            document.index("EDUCATION"),
+        )
+        self.assertLess(
+            document.index("EDUCATION"),
+            document.index(">SKILLS<"),
+        )
+        self.assertLess(
+            document.index(">SKILLS<"),
+            document.index("PROJECTS AND PRACTICAL EXPERIENCE"),
+        )
+        self.assertLess(
+            document.index("PROJECTS AND PRACTICAL EXPERIENCE"),
+            document.index("WORK EXPERIENCE"),
+        )
 
 
 if __name__ == "__main__":

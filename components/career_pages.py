@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import html
+import re
 import sqlite3
 
 import streamlit as st
 
+from core.ai_assessment_generator import generate_ai_assessment_plan
 from core.ai_client import AIProviderError, ai_status, get_ai_provider
 from core.interview import CORE_INTERVIEW_QUESTIONS as INTERVIEW_QUESTIONS
 from core.interview import CORE_QUESTION_IDS as INTERVIEW_QUESTION_IDS
@@ -332,11 +334,11 @@ NO_ACTIVE_PROFILE_SCOPE = "no-active-profile"
 PATHWAY_TO_ASSESSMENT_AREA = {
     "ICT and digital services": "digital_technical",
     "Creative and media": "digital_technical",
-    "Business, finance and administration": "practical_job_specific",
-    "Health and community services": "communication_people",
-    "Education and training": "communication_people",
-    "Trades and technical work": "practical_job_specific",
-    "Agriculture and environment": "practical_job_specific",
+    "Business, finance and administration": "enterprise_coordination",
+    "Trades and technical work": "enterprise_coordination",
+    "Agriculture and environment": "enterprise_coordination",
+    "Health and community services": "client_operations",
+    "Education and training": "client_operations",
 }
 
 
@@ -348,10 +350,8 @@ def _active_profile(profiles: list[dict]) -> dict | None:
 
 def interview_profile_scope(profile: dict | None) -> str:
     """Return a stable session-state namespace for the active profile."""
-
     if not profile:
         return NO_ACTIVE_PROFILE_SCOPE
-
     profile_id = str(profile.get("profile_id") or "").strip()
     return profile_id or NO_ACTIVE_PROFILE_SCOPE
 
@@ -409,7 +409,6 @@ def skill_assessment_answer_key(
 
 def _restore_widget_state(widget_key: str, store_key: str, default) -> None:
     """Restore a widget value without replacing an existing live widget value."""
-
     if widget_key not in st.session_state:
         st.session_state[widget_key] = st.session_state.get(store_key, default)
     if store_key not in st.session_state:
@@ -703,6 +702,7 @@ def render_skills_page(profiles: list[dict]) -> None:
 
 
 def _render_self_assessment(profile: dict | None) -> None:
+    profile_scope = interview_profile_scope(profile)
     all_skills = []
     canonical = {}
     for group in SKILL_GROUPS.values():
@@ -719,9 +719,6 @@ def _render_self_assessment(profile: dict | None) -> None:
             canonical[key] = skill
             all_skills.append(skill)
 
-    # Multiselect defaults must exactly match option values. Map the saved
-    # profile skills onto their canonical spelling (e.g. "Digital Marketing"
-    # -> "Digital marketing") so Streamlit accepts the defaults.
     default_skills = [
         canonical[skill.casefold()]
         for skill in profile_skills
@@ -740,7 +737,7 @@ def _render_self_assessment(profile: dict | None) -> None:
             "Skills you can already demonstrate",
             options=sorted(all_skills, key=str.casefold),
             default=default_skills,
-            key="skills_strengths",
+            key=f"skills_strengths_{profile_scope}",
             help="Choose skills you could give a concrete example of in an interview.",
         )
 
@@ -748,10 +745,13 @@ def _render_self_assessment(profile: dict | None) -> None:
         develop = st.multiselect(
             "Skills you want to develop next",
             options=develop_options,
-            key="skills_develop",
+            key=f"skills_develop_{profile_scope}",
             help="Choose two or three priorities rather than everything at once.",
         )
-        develop = [skill for skill in develop if skill not in selected]
+        selected_markers = {str(skill).casefold() for skill in selected}
+        develop = [
+            skill for skill in develop if str(skill).casefold() not in selected_markers
+        ]
 
         if profile and selected:
             save_note = (
@@ -761,7 +761,7 @@ def _render_self_assessment(profile: dict | None) -> None:
             st.caption(save_note)
             if st.button(
                 "Add selected skills to my profile",
-                key="skills_save_profile",
+                key=f"skills_save_profile_{profile_scope}",
                 type="primary",
             ):
                 updated = dict(profile)
@@ -904,7 +904,8 @@ def _render_assessment_chooser(profile: dict) -> None:
     suggested_area = _suggested_assessment_area(profile)
 
     st.markdown(
-        '<div class="km-guided-label">Guided assessment · deterministic marking · no AI required</div>',
+        '<div class="km-guided-label">Guided assessment · deterministic scoring · '
+        'optional AI tailoring</div>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -1017,6 +1018,7 @@ def _render_assessment_chooser(profile: dict) -> None:
         ),
     )
 
+    # Build the standard plan first. We will use this as a fallback if AI fails.
     try:
         plan = build_plan(target_type, target_id, assessment_type)
     except SkillAssessmentError as error:
@@ -1081,7 +1083,6 @@ def _render_assessment_chooser(profile: dict) -> None:
         for assessment in in_progress
         if assessment.get("assessment_key") == plan.assessment_key
         and assessment.get("assessment_type") == plan.assessment_type
-        and assessment.get("content_version") == plan.content_version
     ]
     if matching_attempts:
         latest_attempt = matching_attempts[0]
@@ -1097,26 +1098,81 @@ def _render_assessment_chooser(profile: dict) -> None:
             st.session_state.pop(view_key, None)
             st.rerun()
 
+    try:
+        ai_availability = ai_status()
+    except Exception:
+        ai_availability = None
+
+    use_ai_tailoring = False
+    if ai_availability is not None and ai_availability.available:
+        use_ai_tailoring = st.checkbox(
+            "Tailor this assessment with AI",
+            value=False,
+            key=f"skill_assessment_use_ai::{profile_scope}",
+            help=(
+                "AI writes extra practice questions for the selected area or "
+                "skill. The standard bank remains available as a fallback."
+            ),
+        )
+        st.caption(
+            "AI tailoring sends only the selected area or skill, the assessment "
+            "method, and an inferred experience band. Your name, contacts, "
+            "education, experience text, skills list, CV, and answers are not sent."
+        )
+    else:
+        st.caption(
+            "AI tailoring is not configured for this workspace. The standard "
+            "assessment bank will be used."
+        )
+
     if st.button(
         "Start assessment",
         type="primary",
         key=f"skill_assessment_start::{profile_scope}",
     ):
+        assessment_plan = plan
+        ai_message = ""
+        if use_ai_tailoring:
+            with st.spinner(
+                "Generating AI-tailored practice questions from the selected "
+                "area or skill..."
+            ):
+                try:
+                    assessment_plan = generate_ai_assessment_plan(
+                        base_plan=plan,
+                        profile_data=profile,
+                    )
+                except SkillAssessmentError as error:
+                    ai_message = (
+                        f"AI tailoring was skipped: {error} The standard "
+                        "assessment bank will be used."
+                    )
+                except Exception:
+                    ai_message = (
+                        "AI tailoring was skipped. The standard assessment bank "
+                        "will be used."
+                    )
+                else:
+                    ai_message = (
+                        "AI-tailored practice questions were created for this "
+                        "attempt."
+                    )
+
         try:
-            assessment = create_assessment(profile_id, plan)
+            assessment = create_assessment(profile_id, assessment_plan)
         except sqlite3.Error as error:
             _render_assessment_db_error(error)
         except SkillAssessmentError as error:
             st.error(str(error))
         else:
+            if ai_message:
+                set_flash(
+                    ai_message,
+                    "success" if use_ai_tailoring and assessment_plan is not plan else "warning",
+                )
             st.session_state[active_key] = assessment["assessment_id"]
             st.session_state.pop(view_key, None)
             st.rerun()
-
-    st.caption(
-        "Starting again creates a new attempt. It does not overwrite earlier "
-        "results."
-    )
 
 
 def _render_assessment_runner(
@@ -1132,7 +1188,7 @@ def _render_assessment_runner(
     try:
         questions = get_assessment_questions(assessment_id, profile_id)
         responses = get_responses(assessment_id, profile_id)
-    except sqlite3.Error as error:
+    except (sqlite3.Error, SkillAssessmentError) as error:
         _render_assessment_db_error(error)
         return
 
@@ -1538,6 +1594,13 @@ def _render_assessment_result(
                     st.markdown("**Expected elements**")
                     for element in item["expected_elements"]:
                         st.markdown(f"- {element}")
+                if item.get("ideal_response"):
+                    st.markdown("**Example practice answer**")
+                    st.caption(
+                        "AI-generated practice example. It is not the only "
+                        "correct answer."
+                    )
+                    st.write(item["ideal_response"])
 
     sub_section("Recommended next steps")
     for step in summary["next_steps"]:
@@ -1744,6 +1807,14 @@ def _render_assessment_history(profile: dict | None) -> None:
                     st.rerun()
 
 
+def _alias_present(text: str, alias: str) -> bool:
+    parts = [re.escape(part) for part in str(alias or "").casefold().split()]
+    if not parts:
+        return False
+    pattern = r"(?<![a-z0-9])" + r"\s+".join(parts) + r"(?![a-z0-9])"
+    return re.search(pattern, text) is not None
+
+
 def _match_pathway(profile: dict | None) -> str | None:
     if not profile:
         return None
@@ -1760,7 +1831,9 @@ def _match_pathway(profile: dict | None) -> str | None:
     best = None
     best_score = 0
     for name, pathway in PATHWAYS.items():
-        score = sum(1 for alias in pathway["aliases"] if alias in text)
+        score = sum(
+            1 for alias in pathway["aliases"] if _alias_present(text, alias)
+        )
         if score > best_score:
             best = name
             best_score = score

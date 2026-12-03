@@ -477,6 +477,64 @@ class GoogleProviderRequestTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 0)
         self.assertIn("rejected the request", str(caught.exception).casefold())
 
+    def test_generate_text_returns_json_text_for_assessment_generation(self) -> None:
+        provider = GoogleAIStudioProvider(test_settings())
+        captured: dict = {}
+        expected = json.dumps(
+            {
+                "assessment_name": "Practice",
+                "questions": [
+                    {
+                        "type": "knowledge",
+                        "question": "Which action is safest?",
+                        "options": [
+                            {"id": "a", "text": "Use a trusted portal"},
+                            {"id": "b", "text": "Open an unexpected link"},
+                        ],
+                        "correct_option_id": "a",
+                    }
+                ],
+            }
+        )
+
+        def fake_urlopen(http_request, timeout):
+            captured["body"] = json.loads(http_request.data.decode("utf-8"))
+            return FakeHttpResponse(
+                {
+                    "candidates": [
+                        {"content": {"parts": [{"text": expected}]}}
+                    ]
+                }
+            )
+
+        with patch(
+            "core.ai_providers.google_ai_studio.urlopen",
+            side_effect=fake_urlopen,
+        ):
+            result = provider.generate_text(
+                system_prompt="Return only valid JSON.",
+                user_prompt="Create a short practice item.",
+                temperature=0.3,
+            )
+
+        self.assertEqual(json.loads(result)["assessment_name"], "Practice")
+        body = captured["body"]
+        self.assertEqual(
+            body["systemInstruction"]["parts"][0]["text"],
+            "Return only valid JSON.",
+        )
+        self.assertEqual(
+            body["contents"][0]["parts"][0]["text"],
+            "Create a short practice item.",
+        )
+        self.assertEqual(
+            body["generationConfig"]["responseMimeType"],
+            "application/json",
+        )
+        self.assertNotIn("responseSchema", body["generationConfig"])
+        self.assertEqual(body["generationConfig"]["temperature"], 0.3)
+        self.assertNotIn("test-key-not-a-real-credential", json.dumps(body))
+
     def test_malformed_provider_responses_are_rejected(self) -> None:
         provider = GoogleAIStudioProvider(test_settings())
         request = FeedbackRequest(

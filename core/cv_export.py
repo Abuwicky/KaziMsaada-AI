@@ -11,7 +11,7 @@ import io
 import zipfile
 from xml.sax.saxutils import escape
 
-from .cv import build_cv_document
+from .cv import SECTION_TITLES, TEMPLATES, build_cv_document
 
 _CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -80,7 +80,7 @@ def _paragraph(
         else ""
     )
     indent_xml = '<w:ind w:left="360" w:hanging="220"/>' if bullet else ""
-    prefix = "• " if bullet else ""
+    prefix = "- " if bullet else ""
     return (
         "<w:p><w:pPr>"
         f"{align_xml}{border_xml}{indent_xml}"
@@ -91,18 +91,31 @@ def _paragraph(
     )
 
 
-def _section(title: str) -> str:
-    return _paragraph(title.upper(), bold=True, size=23, color="17365D", heading_rule=True, space_after=80)
+def _section(title: str, accent: str) -> str:
+    return _paragraph(
+        title.upper(),
+        bold=True,
+        size=23,
+        color=accent,
+        heading_rule=True,
+        space_after=80,
+    )
 
 
-def _document_xml(document: dict, accent: str) -> str:
+def _document_xml(document: dict, accent: str, template: str) -> str:
+    theme = TEMPLATES.get(template, TEMPLATES["classic"])
+    name = str(document.get("name") or "Your Name")
+    if theme.get("name_case") == "upper":
+        name = name.upper()
+    heading_size = int(theme.get("name_pt") or 20) * 2
+    heading_align = "center" if theme.get("header") == "center" else None
     parts: list[str] = [
         _paragraph(
-            document.get("name") or "Your Name",
+            name,
             bold=True,
-            size=40,
+            size=heading_size,
             color=accent,
-            align="center",
+            align=heading_align,
             space_after=40,
         )
     ]
@@ -113,7 +126,7 @@ def _document_xml(document: dict, accent: str) -> str:
                 bold=True,
                 size=22,
                 color="425466",
-                align="center",
+                align=heading_align,
                 space_after=40,
             )
         )
@@ -127,50 +140,63 @@ def _document_xml(document: dict, accent: str) -> str:
         if value
     )
     if contact:
-        parts.append(_paragraph(contact, size=19, color="526273", align="center"))
+        parts.append(
+            _paragraph(contact, size=19, color="526273", align=heading_align)
+        )
 
     def add_section(title: str, items: list[str]) -> None:
         if items:
-            parts.append(_section(title))
+            parts.append(_section(title, accent))
             for item in items:
                 parts.append(_paragraph(item, bullet=True))
 
-    if document.get("summary"):
-        parts.append(_section("Professional Summary"))
-        parts.append(_paragraph(document["summary"]))
-
-    add_section("Education", document.get("education", []))
-
-    experience = document.get("experience", [])
-    if experience:
-        parts.append(_section("Work Experience"))
-        for entry in experience:
-            title = entry.get("job_title") or entry.get("organisation") or "Experience"
-            parts.append(_paragraph(title, bold=True, size=21))
-            details = " | ".join(
-                value
-                for value in (
-                    entry.get("organisation"),
-                    entry.get("location"),
-                    " - ".join(
+    for key in theme["section_order"]:
+        if key == "summary" and document.get("summary"):
+            parts.append(_section(SECTION_TITLES[key], accent))
+            parts.append(_paragraph(document["summary"]))
+        elif key == "experience":
+            experience = document.get("experience", [])
+            if experience:
+                parts.append(_section(SECTION_TITLES[key], accent))
+                for entry in experience:
+                    title = (
+                        entry.get("job_title")
+                        or entry.get("organisation")
+                        or "Experience"
+                    )
+                    parts.append(_paragraph(title, bold=True, size=21))
+                    details = " | ".join(
                         value
-                        for value in (entry.get("start_date"), entry.get("end_date"))
+                        for value in (
+                            entry.get("organisation"),
+                            entry.get("location"),
+                            " - ".join(
+                                value
+                                for value in (
+                                    entry.get("start_date"),
+                                    entry.get("end_date"),
+                                )
+                                if value
+                            ),
+                        )
                         if value
-                    ),
-                )
-                if value
+                    )
+                    if details:
+                        parts.append(
+                            _paragraph(
+                                details,
+                                size=19,
+                                color="526273",
+                                space_after=50,
+                            )
+                        )
+                    for item in entry.get("responsibilities", []):
+                        parts.append(_paragraph(item, bullet=True))
+        elif key in SECTION_TITLES:
+            add_section(
+                SECTION_TITLES[key],
+                document.get(key, []),
             )
-            if details:
-                parts.append(_paragraph(details, size=19, color="526273", space_after=50))
-            for item in entry.get("responsibilities", []):
-                parts.append(_paragraph(item, bullet=True))
-
-    add_section("Projects and Practical Experience", document.get("projects", []))
-    add_section("Volunteering", document.get("volunteering", []))
-    add_section("Skills", document.get("skills", []))
-    add_section("Certifications and Training", document.get("certifications", []))
-    add_section("Languages", document.get("languages", []))
-    add_section("Referees", document.get("referees", []))
 
     parts.append(
         _paragraph(
@@ -201,8 +227,9 @@ def generate_cv_docx(
     profile: dict,
     cv_data: dict | None = None,
     accent: str | None = None,
+    template: str = "classic",
 ) -> bytes:
-    """Return an editable DOCX file generated from the same CV data as the PDF."""
+    """Return an editable, single-column DOCX using the chosen section order."""
 
     document = build_cv_document(profile, cv_data)
     colour = str(accent or "#17365D").lstrip("#").upper()
@@ -214,7 +241,10 @@ def generate_cv_docx(
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as package:
         package.writestr("[Content_Types].xml", _CONTENT_TYPES)
         package.writestr("_rels/.rels", _ROOT_RELS)
-        package.writestr("word/document.xml", _document_xml(document, colour))
+        package.writestr(
+            "word/document.xml",
+            _document_xml(document, colour, template),
+        )
         package.writestr("docProps/core.xml", _CORE.format(title=_text(title)))
         package.writestr("docProps/app.xml", _APP)
     return buffer.getvalue()

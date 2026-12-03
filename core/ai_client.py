@@ -27,7 +27,6 @@ class AIProviderError(AIError):
 
 def ai_setup_hint() -> str:
     """Return a credential-safe setup hint for local and hosted deployments."""
-
     return (
         "On Streamlit Community Cloud, open Manage app -> Settings -> Secrets "
         "and add the [ai] section. For local use, add it to "
@@ -38,7 +37,6 @@ def ai_setup_hint() -> str:
 @dataclass(frozen=True)
 class FeedbackRequest:
     """The minimum context sent to an AI provider for answer feedback."""
-
     target_role: str
     category: str
     difficulty: str
@@ -49,7 +47,6 @@ class FeedbackRequest:
 @dataclass(frozen=True)
 class QuestionRequest:
     """The minimum context sent to an AI provider for a follow-up question."""
-
     target_role: str
     category: str
     difficulty: str
@@ -59,7 +56,6 @@ class QuestionRequest:
 @dataclass(frozen=True)
 class ModelAnswerRequest:
     """The minimum context sent to an AI provider for a model answer."""
-
     target_role: str
     category: str
     difficulty: str
@@ -77,10 +73,17 @@ class AIProvider(Protocol):
     ) -> Mapping[str, Any]:
         """Return feedback containing relevance, clarity, structure and examples."""
 
+    def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+    ) -> str:
+        """Return raw generated text for custom prompts (e.g., assessment generation)."""
+
 
 class AIQuestionProvider(Protocol):
     """Optional interface for providers that can generate follow-up questions."""
-
     name: str
 
     def generate_question(
@@ -92,7 +95,6 @@ class AIQuestionProvider(Protocol):
 
 class AIModelAnswerProvider(Protocol):
     """Optional interface for providers that can draft a model answer."""
-
     name: str
 
     def generate_model_answer(
@@ -130,7 +132,6 @@ _BUILTIN_PROVIDERS_REGISTERED = False
 
 def _provider_key(provider_name: str) -> str:
     """Normalise provider names so spelling and separators do not matter."""
-
     return "".join(
         character
         for character in str(provider_name or "").casefold()
@@ -140,17 +141,14 @@ def _provider_key(provider_name: str) -> str:
 
 def _ensure_builtin_providers() -> None:
     """Register bundled adapters once, without making any network request."""
-
     global _BUILTIN_PROVIDERS_REGISTERED
     if _BUILTIN_PROVIDERS_REGISTERED:
         return
 
     try:
         from .ai_providers import register_builtin_providers
-
         register_builtin_providers()
     except Exception:
-        # Optional adapters must never prevent local practice from working.
         _BUILTIN_PROVIDERS_REGISTERED = True
         return
 
@@ -168,7 +166,6 @@ def _section_from_secrets(secrets: Any) -> Mapping[str, Any]:
 def _streamlit_secrets() -> Any:
     try:
         import streamlit as st
-
         return st.secrets
     except Exception:
         return {}
@@ -191,13 +188,7 @@ def _clamp_int(value: Any, default: int, minimum: int, maximum: int) -> int:
 
 
 def load_ai_settings(secrets: Mapping[str, Any] | None = None) -> AISettings:
-    """Load AI settings from secure application configuration.
-
-    The ``secrets`` argument exists for tests and approved integrations. In the
-    application, Streamlit's ``st.secrets`` is used. Missing configuration is a
-    normal state, not an error.
-    """
-
+    """Load AI settings from secure application configuration."""
     section = _section_from_secrets(
         _streamlit_secrets() if secrets is None else secrets
     )
@@ -209,12 +200,8 @@ def load_ai_settings(secrets: Mapping[str, Any] | None = None) -> AISettings:
         provider=provider,
         model=model,
         api_key=api_key,
-        timeout_seconds=_clamp_float(
-            section.get("timeout_seconds"), 20.0, 5.0, 60.0
-        ),
-        max_output_chars=_clamp_int(
-            section.get("max_output_chars"), 4000, 500, 8000
-        ),
+        timeout_seconds=_clamp_float(section.get("timeout_seconds"), 20.0, 5.0, 60.0),
+        max_output_chars=_clamp_int(section.get("max_output_chars"), 4000, 500, 8000),
     )
 
 
@@ -225,7 +212,6 @@ def register_ai_provider(
     replace: bool = False,
 ) -> None:
     """Register an approved adapter without changing the interview UI."""
-
     name = str(provider_name or "").strip()
     key = _provider_key(name)
     if not key:
@@ -237,7 +223,6 @@ def register_ai_provider(
 
 def get_ai_provider(settings: AISettings | None = None) -> AIProvider | None:
     """Return an approved provider adapter, or ``None`` when not configured."""
-
     _ensure_builtin_providers()
     settings = settings or load_ai_settings()
     if not settings.configured:
@@ -261,7 +246,6 @@ def get_ai_provider(settings: AISettings | None = None) -> AIProvider | None:
 
 def ai_status(settings: AISettings | None = None) -> AIAvailability:
     """Describe availability without exposing credentials or provider details."""
-
     settings = settings or load_ai_settings()
     if not settings.configured:
         return AIAvailability(
@@ -310,5 +294,5 @@ def ai_status(settings: AISettings | None = None) -> AIAvailability:
     return AIAvailability(
         configured=True,
         available=True,
-        message="AI-assisted interview practice is configured for this workspace.",
+        message="AI-assisted practice features are configured for this workspace.",
     )

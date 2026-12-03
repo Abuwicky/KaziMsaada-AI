@@ -63,6 +63,19 @@ def is_cloud_deployment() -> bool:
     return str(app_section.get("environment", "")).strip().lower() == "cloud"
 
 
+def _coerce_bool(value: object, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().casefold()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
 def auth_required() -> bool:
     """Return whether this deployment must require a signed-in user.
 
@@ -74,7 +87,7 @@ def auth_required() -> bool:
     app_section = _secret_section("app")
     explicit = app_section.get("require_auth")
     if explicit is not None:
-        return bool(explicit)
+        return _coerce_bool(explicit)
     return auth_configured() or is_cloud_deployment()
 
 

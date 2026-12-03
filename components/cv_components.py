@@ -9,17 +9,27 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime
+from difflib import unified_diff
 
 import streamlit as st
+from pypdf.errors import PdfReadError
 
 from core.cv import (
     TEMPLATES,
     build_cv_content,
+    build_cv_document,
     build_cv_html,
     cv_file_stem,
     generate_cv_pdf,
     save_cv_bundle,
     validate_cv_contact_details,
+)
+from core.cv_applications import (
+    APPLICATION_STATUSES,
+    CvApplicationError,
+    load_cv_application,
+    list_cv_applications,
+    save_cv_application,
 )
 from core.cv_drafts import (
     CvDraftError,
@@ -28,6 +38,7 @@ from core.cv_drafts import (
     save_cv_draft,
 )
 from core.cv_export import generate_cv_docx
+from core.cv_quality import audit_pdf_text
 from core.cv_insights import (
     analyse_job_ad,
     bullet_feedback,
@@ -265,6 +276,43 @@ def _remove_skill_from_draft(profile_id: str, draft: dict, skill: str) -> None:
             for item in _skill_values(draft.get("skills"))
             if str(item).strip().casefold() != marker
         ]
+
+
+def _apply_pending_skill_selections(
+    profile_id: str,
+    draft: dict,
+    session_state,
+) -> None:
+    """Apply confirmed skills before their category widgets are created."""
+
+    pending_key = f"cv_confirmed_skill_pending_{profile_id}"
+    pending_skills = session_state.pop(pending_key, [])
+    if not isinstance(pending_skills, list) or not pending_skills:
+        return
+
+    lookup = {
+        skill.casefold(): (category, skill)
+        for category, skills in SKILL_LIBRARY.items()
+        for skill in skills
+    }
+    by_category = draft.get("skills_by_category")
+    if not isinstance(by_category, dict):
+        by_category = {}
+
+    for skill in pending_skills:
+        match = lookup.get(str(skill).casefold())
+        if not match:
+            continue
+        category, canonical = match
+        widget_key = f"cv_skill_category_{profile_id}_{category}"
+        current = _skill_values(
+            session_state.get(widget_key, by_category.get(category, []))
+        )
+        selected = _unique_skills(current + [canonical])
+        session_state[widget_key] = selected
+        by_category[category] = selected
+
+    draft["skills_by_category"] = by_category
 
 
 def _new_experience_record(record: dict | None = None) -> dict:
@@ -560,6 +608,7 @@ def _render_skills_picker(profile_id: str, profile: dict, draft: dict) -> list[s
     pending_skill = st.session_state.pop(pending_remove_key, None)
     if pending_skill:
         _remove_skill_from_draft(profile_id, draft, pending_skill)
+    _apply_pending_skill_selections(profile_id, draft, st.session_state)
 
     st.markdown(
         '<div class="km-panel-title">3. Education and skills</div>',
@@ -752,6 +801,63 @@ def _safe_accent(value, fallback: str) -> str:
     return fallback
 
 
+def _template_thumbnail(meta: dict) -> str:
+    """Render a distinct miniature of a template's actual layout choices."""
+
+    heading_class = {
+        "bar": "km-thumb-heading-bar",
+        "filled": "km-thumb-heading-filled",
+        "plain": "km-thumb-heading-plain",
+    }.get(meta.get("heading_style"), "km-thumb-heading-rule")
+    skills_class = (
+        "km-thumb-skills-chips"
+        if meta.get("skills_style") == "chips"
+        else "km-thumb-skills-inline"
+        if meta.get("skills_style") == "inline"
+        else "km-thumb-skills-list"
+    )
+    density_class = f"km-thumb-density-{meta.get('density', 'normal')}"
+    header_class = f"km-thumb-header-{meta.get('header', 'left')}"
+    name = '<span class="km-thumb-name"></span>'
+    contact = '<span class="km-thumb-contact"></span>'
+    headings = (
+        f'<span class="km-thumb-section {heading_class}"></span>'
+        '<span class="km-thumb-line km-thumb-line-wide"></span>'
+        '<span class="km-thumb-line"></span>'
+    )
+    skills = f'<span class="km-thumb-skills {skills_class}"></span>'
+
+    if meta.get("layout") == "sidebar":
+        page = (
+            '<div class="km-thumb-page km-thumb-page-sidebar">'
+            '<aside class="km-thumb-sidebar">'
+            '<span class="km-thumb-side-name"></span>'
+            '<span class="km-thumb-side-line"></span>'
+            '<span class="km-thumb-side-line"></span>'
+            '<span class="km-thumb-side-section"></span>'
+            '<span class="km-thumb-side-line"></span>'
+            "</aside>"
+            '<div class="km-thumb-main">'
+            '<span class="km-thumb-name"></span>'
+            '<span class="km-thumb-line km-thumb-line-wide"></span>'
+            f"{headings}{headings}</div></div>"
+        )
+    else:
+        header = (
+            f'<div class="km-thumb-header {header_class}">'
+            f"{name}{contact}</div>"
+        )
+        if meta.get("band"):
+            header = f'<div class="km-thumb-band">{header}</div>'
+        page = (
+            f'<div class="km-thumb-page {density_class}">'
+            f"{header}<div class='km-thumb-content'>{headings}{skills}{headings}</div>"
+            "</div>"
+        )
+
+    return page
+
+
 def _render_template_gallery(profile_id: str, draft: dict) -> tuple[str, str]:
     """Show a visual template gallery and return the chosen template and accent."""
 
@@ -778,15 +884,7 @@ def _render_template_gallery(profile_id: str, draft: dict) -> tuple[str, str]:
                     f"""
                     <div class="km-template-card{' km-template-card-selected' if selected else ''}"
                          style="--template-accent:{meta['accent']}">
-                      <div class="km-template-thumb">
-                        <span class="km-thumb-bar"></span>
-                        <span class="km-thumb-line km-thumb-line-wide"></span>
-                        <span class="km-thumb-line"></span>
-                        <span class="km-thumb-line km-thumb-line-short"></span>
-                        <span class="km-thumb-rule"></span>
-                        <span class="km-thumb-line km-thumb-line-wide"></span>
-                        <span class="km-thumb-line"></span>
-                      </div>
+                      <div class="km-template-thumb">{_template_thumbnail(meta)}</div>
                       <div class="km-template-card-body">
                         <strong>{html.escape(meta['name'])}</strong>
                         <span>{html.escape(meta['description'])}</span>
@@ -911,7 +1009,226 @@ def _render_strength(profile: dict, cv_data: dict) -> None:
         st.caption(result["note"])
 
 
-def _render_job_match(profile: dict, cv_data: dict, draft: dict, profile_id: str) -> None:
+def _snapshot_plain_text(snapshot: dict) -> str:
+    text = snapshot.get("plain_text")
+    if isinstance(text, str) and text:
+        return text
+
+    profile = snapshot.get("profile")
+    cv_data = snapshot.get("cv_data")
+    if isinstance(profile, dict) and isinstance(cv_data, dict):
+        return str(build_cv_content(profile, cv_data))
+
+    document = snapshot.get("document")
+    if isinstance(document, dict):
+        profile = {
+            "name": document.get("name", ""),
+            "location": document.get("location", ""),
+            "education": "",
+        }
+        return str(build_cv_content(profile, document))
+    return ""
+
+
+def _clear_cv_widget_state(profile_id: str, session_state) -> None:
+    exact_keys = {
+        f"cv_target_{profile_id}",
+        f"cv_phone_{profile_id}",
+        f"cv_email_{profile_id}",
+        f"cv_summary_{profile_id}",
+        f"cv_education_{profile_id}",
+        f"cv_projects_{profile_id}",
+        f"cv_volunteering_{profile_id}",
+        f"cv_certifications_{profile_id}",
+        f"cv_languages_{profile_id}",
+        f"cv_referees_{profile_id}",
+        f"cv_job_ad_{profile_id}",
+        f"cv_employer_{profile_id}",
+        f"cv_application_status_{profile_id}",
+        f"cv_accent_{profile_id}",
+        f"cv_custom_skill_{profile_id}",
+        f"cv_skill_search_{profile_id}",
+        f"cv_no_formal_experience_{profile_id}",
+        f"cv_skill_remove_pending_{profile_id}",
+        f"cv_confirmed_skill_pending_{profile_id}",
+    }
+    prefixes = (
+        f"cv_skill_category_{profile_id}_",
+        f"cv_exp_{profile_id}_",
+        f"cv_exp_remove_{profile_id}_",
+        f"cv_custom_remove_{profile_id}_",
+    )
+    for key in list(session_state):
+        if key in exact_keys or any(key.startswith(prefix) for prefix in prefixes):
+            session_state.pop(key, None)
+
+
+def _restore_application_draft(
+    profile_id: str,
+    draft: dict,
+    application: dict,
+    session_state,
+) -> None:
+    snapshot = application.get("cv_snapshot", {})
+    cv_data = snapshot.get("cv_data")
+    document = snapshot.get("document", {})
+    saved_profile = snapshot.get("profile")
+
+    if not isinstance(cv_data, dict):
+        cv_data = dict(document) if isinstance(document, dict) else {}
+        cv_data["education"] = _lines(cv_data.get("education", []))
+    if not isinstance(document, dict):
+        document = {}
+    if not isinstance(saved_profile, dict):
+        saved_profile = {
+            "name": document.get("name", ""),
+            "location": document.get("location", ""),
+            "education": "",
+        }
+
+    _clear_cv_widget_state(profile_id, session_state)
+    experiences = []
+    for entry in cv_data.get("experience", []):
+        if not isinstance(entry, dict):
+            continue
+        record = _new_experience_record(entry)
+        record["currently_working"] = (
+            str(entry.get("end_date", "")).strip().casefold() == "present"
+        )
+        experiences.append(record)
+
+    def multiline(value) -> str:
+        return "\n".join(_lines(value))
+
+    draft.update({
+        "profile_snapshot": {
+            key: saved_profile.get(key, "")
+            for key in ("name", "location", "education")
+        },
+        "template": snapshot.get("template", "classic"),
+        "accent": snapshot.get("accent", TEMPLATES["classic"]["accent"]),
+        "target_role": application.get("target_role", cv_data.get("target_role", "")),
+        "phone": cv_data.get("phone", ""),
+        "email": cv_data.get("email", ""),
+        "summary": cv_data.get("summary", ""),
+        "education": multiline(cv_data.get("education", [])),
+        "experience": experiences,
+        "projects": multiline(cv_data.get("projects", [])),
+        "volunteering": multiline(cv_data.get("volunteering", [])),
+        "certifications": multiline(cv_data.get("certifications", [])),
+        "languages": ", ".join(_lines(cv_data.get("languages", []))),
+        "referees": multiline(cv_data.get("referees", [])),
+        "skills": _skill_values(cv_data.get("skills", [])),
+        "job_ad": application.get("job_ad", ""),
+        "employer": application.get("employer", ""),
+        "application_status": application.get("status", "draft"),
+        "no_formal_experience": not bool(experiences),
+    })
+    draft.pop("skills_by_category", None)
+    draft.pop("custom_skills", None)
+
+
+def _render_saved_cv_applications(
+    profile_id: str,
+    profile: dict,
+    cv_data: dict,
+    template: str,
+) -> None:
+    try:
+        applications = list_cv_applications(profile_id)
+    except (CvApplicationError, sqlite3.Error) as error:
+        st.error(f"Saved applications could not be loaded: {error}")
+        return
+    if not applications:
+        return
+    st.markdown("**Saved application versions**")
+    compare_key = f"cv_application_compare_{profile_id}"
+    comparison = st.session_state.get(compare_key)
+    current_text = str(build_cv_content(profile, cv_data))
+
+    with st.expander("Open or compare a saved version", expanded=False):
+        for application in applications[:5]:
+            employer = application["employer"] or "Employer not set"
+            st.text(
+                f"{employer} · {application['target_role']} · "
+                f"{application['status'].title()} · "
+                f"{application['updated_at'][:10]}"
+            )
+            load_col, compare_col = st.columns(2)
+            with load_col:
+                load_clicked = st.button(
+                    "Restore this version",
+                    key=f"cv_application_restore_{profile_id}_{application['application_id']}",
+                    width="stretch",
+                )
+            with compare_col:
+                compare_clicked = st.button(
+                    "Compare with current",
+                    key=f"cv_application_compare_button_{profile_id}_{application['application_id']}",
+                    width="stretch",
+                )
+
+            if load_clicked:
+                st.session_state[f"cv_restore_pending_{profile_id}"] = (
+                    application["application_id"]
+                )
+                st.rerun()
+
+            if compare_clicked:
+                try:
+                    saved = load_cv_application(
+                        application["application_id"],
+                        profile_id,
+                    )
+                except (CvApplicationError, sqlite3.Error) as error:
+                    st.error(f"This version could not be loaded: {error}")
+                else:
+                    if saved is None:
+                        st.warning("This saved version is no longer available.")
+                    else:
+                        saved_text = _snapshot_plain_text(saved["cv_snapshot"])
+                        difference = "\n".join(
+                            unified_diff(
+                                saved_text.splitlines(),
+                                current_text.splitlines(),
+                                fromfile="Saved version",
+                                tofile="Current CV",
+                                lineterm="",
+                            )
+                        )
+                        comparison = {
+                            "application_id": application["application_id"],
+                            "current_text": current_text,
+                            "difference": difference,
+                            "saved_template": saved["cv_snapshot"].get(
+                                "template", "classic"
+                            ),
+                            "current_template": template,
+                        }
+                        st.session_state[compare_key] = comparison
+
+        if comparison:
+            if comparison["current_text"] != current_text:
+                st.caption("The CV changed; compare again to refresh this diff.")
+            else:
+                st.caption(
+                    f"Template: {comparison['saved_template']} → "
+                    f"{comparison['current_template']}"
+                )
+                if comparison["difference"]:
+                    st.code(comparison["difference"][:20000], language="diff")
+                else:
+                    st.success("The saved and current CV text are identical.")
+
+
+def _render_job_match(
+    profile: dict,
+    cv_data: dict,
+    draft: dict,
+    profile_id: str,
+    template: str,
+    accent: str,
+) -> None:
     st.markdown(
         '<div class="km-panel-title">Job-ad match</div>',
         unsafe_allow_html=True,
@@ -930,6 +1247,26 @@ def _render_job_match(profile: dict, cv_data: dict, draft: dict, profile_id: str
         placeholder="Paste the duties and requirements from the advert here.",
     )
     draft["job_ad"] = job_ad
+    employer_key = _prepare_widget_state(
+        f"cv_employer_{profile_id}", draft.get("employer", "")
+    )
+    employer = st.text_input(
+        "Employer or organisation",
+        key=employer_key,
+        placeholder="Optional, e.g. ABC Technologies",
+    ).strip()
+    status_key = _prepare_widget_state(
+        f"cv_application_status_{profile_id}",
+        draft.get("application_status", "draft"),
+    )
+    status = st.selectbox(
+        "Application status",
+        options=APPLICATION_STATUSES,
+        format_func=str.title,
+        key=status_key,
+    )
+    draft["employer"] = employer
+    draft["application_status"] = status
     _autosave_draft(profile_id, draft)
 
     result = analyse_job_ad(
@@ -940,18 +1277,25 @@ def _render_job_match(profile: dict, cv_data: dict, draft: dict, profile_id: str
     )
     if not result.get("available"):
         st.info("Paste a job advert to start the comparison.")
+        _render_saved_cv_applications(profile_id, profile, cv_data, template)
         return
 
     st.progress(result["score"] / 100)
     st.caption(f"{result['score']}% wording coverage · {result['label']}")
     st.caption(result["note"])
 
+    with st.expander("Evidence by requirement", expanded=False):
+        for item in result.get("evidence", []):
+            st.text(f"{item['status'].title()} — {item['requirement']}")
+            for source in item["sources"]:
+                st.text(f"  {source['section']}: {source['text']}")
+
     if result["matched"]:
-        st.markdown("**Already reflected in this CV**")
+        st.markdown("**Evidence found in this CV**")
         st.write(" · ".join(result["matched"]))
 
     if result["missing"]:
-        st.markdown("**Mentioned in the advert but not in this CV**")
+        st.markdown("**Not found in this CV**")
         st.write(" · ".join(result["missing"]))
         confirm_key = f"cv_confirm_skills_{profile_id}"
         selected = st.multiselect(
@@ -966,14 +1310,35 @@ def _render_job_match(profile: dict, cv_data: dict, draft: dict, profile_id: str
             disabled=not selected,
             width="stretch",
         ):
-            current = _unique_skills(
+            library_lookup = {
+                str(skill).casefold(): (category, skill)
+                for category, skills in SKILL_LIBRARY.items()
+                for skill in skills
+            }
+            by_category = draft.get("skills_by_category")
+            if not isinstance(by_category, dict):
+                by_category = {}
+            draft["skills_by_category"] = by_category
+            custom = _skill_values(draft.get("custom_skills"))
+
+            for skill in selected:
+                match = library_lookup.get(str(skill).casefold())
+                if match:
+                    category, canonical = match
+                    by_category[category] = _unique_skills(
+                        _skill_values(by_category.get(category)) + [canonical]
+                    )
+                else:
+                    custom = _unique_skills(custom + [skill])
+
+            draft["custom_skills"] = custom
+            draft["skills"] = _unique_skills(
                 _skill_values(draft.get("skills"))
                 + _skill_values(draft.get("custom_skills"))
                 + list(selected)
             )
-            draft["skills"] = current
-            draft["custom_skills"] = _unique_skills(
-                _skill_values(draft.get("custom_skills")) + list(selected)
+            st.session_state[f"cv_confirmed_skill_pending_{profile_id}"] = list(
+                selected
             )
             st.session_state.pop(confirm_key, None)
             _autosave_draft(profile_id, draft)
@@ -982,6 +1347,40 @@ def _render_job_match(profile: dict, cv_data: dict, draft: dict, profile_id: str
             "Do not add a skill you cannot explain in an interview. You can remove "
             "confirmed custom skills in the skills section."
         )
+
+    if st.button(
+        "Save application and CV snapshot",
+        key=f"cv_application_save_{profile_id}",
+        width="stretch",
+    ):
+        try:
+            application = save_cv_application(
+                profile_id,
+                cv_data.get("target_role", ""),
+                job_ad,
+                {
+                    "document": build_cv_document(profile, cv_data),
+                    "profile": {
+                        key: profile.get(key, "")
+                        for key in ("name", "location", "education")
+                    },
+                    "cv_data": cv_data,
+                    "plain_text": str(build_cv_content(profile, cv_data)),
+                    "template": template,
+                    "accent": accent,
+                },
+                employer=employer,
+                status=status,
+            )
+        except (CvApplicationError, sqlite3.Error) as error:
+            st.error(f"The application could not be saved: {error}")
+        else:
+            st.success(
+                f"Saved application for {application['target_role']} "
+                f"({application['status']})."
+            )
+
+    _render_saved_cv_applications(profile_id, profile, cv_data, template)
 
 
 def _render_bullet_coach(experience: list[dict]) -> None:
@@ -1034,10 +1433,13 @@ def _render_cover_letter(profile: dict, cv_data: dict, draft: dict, profile_id: 
             key=key,
             height=330,
         )
+        stem = cv_file_stem(profile, cv_data)
+        if stem != "CV" and stem.endswith("_CV"):
+            stem = stem[:-3]
         st.download_button(
             "Download cover letter",
             data=text.encode("utf-8"),
-            file_name=f"{cv_file_stem(profile, cv_data).replace('_CV', '_Cover_Letter')}.txt",
+            file_name=f"{stem}_Cover_Letter.txt",
             mime="text/plain",
             key=f"cv_cover_download_{profile_id}",
         )
@@ -1086,6 +1488,32 @@ def render_cv_builder(profiles: list[dict]) -> None:
 
     draft = _draft(profile["profile_id"])
     pid = profile["profile_id"]
+    restore_key = f"cv_restore_pending_{pid}"
+    restore_id = st.session_state.pop(restore_key, None)
+    if restore_id:
+        try:
+            saved_application = load_cv_application(str(restore_id), pid)
+        except (CvApplicationError, sqlite3.Error) as error:
+            st.error(f"The saved CV version could not be restored: {error}")
+        else:
+            if saved_application is None:
+                st.warning("That saved CV version is no longer available.")
+            else:
+                _restore_application_draft(
+                    pid,
+                    draft,
+                    saved_application,
+                    st.session_state,
+                )
+                st.success(
+                    f"Restored the CV version for "
+                    f"{saved_application['target_role']}."
+                )
+    saved_profile = draft.get("profile_snapshot")
+    cv_profile = {
+        **profile,
+        **(saved_profile if isinstance(saved_profile, dict) else {}),
+    }
 
     st.markdown(
         f"""
@@ -1183,7 +1611,7 @@ def render_cv_builder(profiles: list[dict]) -> None:
             key=summary_key,
         )
 
-        skills = _render_skills_picker(pid, profile, draft)
+        skills = _render_skills_picker(pid, cv_profile, draft)
         with st.expander("Kenyan application notes", expanded=False):
             st.markdown(
                 "- Use qualification names as they appear on your certificates "
@@ -1307,15 +1735,20 @@ def render_cv_builder(profiles: list[dict]) -> None:
         docx_error = None
         if ready:
             try:
-                pdf_bytes = _pdf_bytes(profile, cv_data, template, accent)
+                pdf_bytes = _pdf_bytes(cv_profile, cv_data, template, accent)
             except Exception as error:  # ReportLab failures should not crash the page.
                 pdf_error = error
             try:
-                docx_bytes = generate_cv_docx(profile, cv_data, accent)
+                docx_bytes = generate_cv_docx(
+                    cv_profile,
+                    cv_data,
+                    accent,
+                    template=template,
+                )
             except Exception as error:
                 docx_error = error
 
-        download_name = f"{cv_file_stem(profile, cv_data)}.pdf"
+        download_name = f"{cv_file_stem(cv_profile, cv_data)}.pdf"
 
         download_col, docx_col, save_col = st.columns(3)
         with download_col:
@@ -1342,6 +1775,57 @@ def render_cv_builder(profiles: list[dict]) -> None:
                 key=f"cv_download_docx_{pid}",
             )
         with save_col:
+            check_clicked = st.button(
+                "Check PDF text",
+                width="stretch",
+                disabled=not ready or not pdf_bytes,
+                key=f"cv_pdf_text_check_{pid}",
+                help="Extract text from the exact PDF available to download.",
+            )
+        quality_signature = _draft_signature({
+            "profile": profile,
+            "cv_data": cv_data,
+            "template": template,
+            "accent": accent,
+        })
+        if check_clicked and pdf_bytes:
+            try:
+                report = audit_pdf_text(pdf_bytes, cv_profile, cv_data)
+            except (PdfReadError, ValueError) as error:
+                st.session_state[f"cv_pdf_text_report_{pid}"] = {
+                    "signature": quality_signature,
+                    "error": str(error),
+                }
+            else:
+                st.session_state[f"cv_pdf_text_report_{pid}"] = {
+                    "signature": quality_signature,
+                    "report": report,
+                }
+
+        quality_state = st.session_state.get(f"cv_pdf_text_report_{pid}", {})
+        quality_report = quality_state.get("report")
+        if quality_state.get("signature") != quality_signature:
+            if quality_state:
+                st.info("The CV changed since its last PDF text check.")
+        elif quality_report:
+            if quality_report["passed"]:
+                st.success(
+                    f"PDF text check passed · {quality_report['pages']} page(s); "
+                    "name, role and contact fields are selectable."
+                )
+            else:
+                st.warning("The PDF text check found a possible extraction issue.")
+            with st.expander("Preview of text extracted from the PDF"):
+                st.code(quality_report["text"][:16000], language=None)
+                for issue in quality_report["issues"]:
+                    st.caption(issue)
+                st.caption(quality_report["note"])
+        elif quality_state.get("error"):
+            st.error(
+                "The PDF text could not be checked: "
+                + str(quality_state["error"])
+            )
+        with save_col:
             save_clicked = st.button(
                 "Save CV to workspace",
                 width="stretch",
@@ -1362,7 +1846,7 @@ def render_cv_builder(profiles: list[dict]) -> None:
         if save_clicked:
             try:
                 saved = save_cv_bundle(
-                    profile,
+                    cv_profile,
                     cv_data,
                     template,
                     accent=accent,
@@ -1386,8 +1870,8 @@ def render_cv_builder(profiles: list[dict]) -> None:
                 st.rerun()
 
     with right:
-        _render_strength(profile, cv_data)
-        _render_preview(profile, cv_data, template, accent=accent)
-        _render_job_match(profile, cv_data, draft, pid)
-        _render_cover_letter(profile, cv_data, draft, pid)
-        _render_interview_questions(profile, cv_data)
+        _render_strength(cv_profile, cv_data)
+        _render_preview(cv_profile, cv_data, template, accent=accent)
+        _render_job_match(cv_profile, cv_data, draft, pid, template, accent)
+        _render_cover_letter(cv_profile, cv_data, draft, pid)
+        _render_interview_questions(cv_profile, cv_data)

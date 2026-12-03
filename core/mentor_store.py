@@ -564,6 +564,16 @@ def review_mentor_application(
     }
 
 
+def _like_pattern(value: str) -> str:
+    escaped = (
+        str(value or "")
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+    return f"%{escaped}%"
+
+
 def list_public_mentors(
     search: str = "",
     industry: str = "",
@@ -577,15 +587,15 @@ def list_public_mentors(
         parameters.append(industry)
     search = str(search or "").strip()
     if search:
-        pattern = f"%{search}%"
+        pattern = _like_pattern(search)
         query += """
             AND (
-                full_name LIKE ?
-                OR professional_title LIKE ?
-                OR industry LIKE ?
-                OR specialisation LIKE ?
-                OR coaching_areas LIKE ?
-                OR languages LIKE ?
+                full_name LIKE ? ESCAPE '\\'
+                OR professional_title LIKE ? ESCAPE '\\'
+                OR industry LIKE ? ESCAPE '\\'
+                OR specialisation LIKE ? ESCAPE '\\'
+                OR coaching_areas LIKE ? ESCAPE '\\'
+                OR languages LIKE ? ESCAPE '\\'
             )
         """
         parameters.extend([pattern] * 6)
@@ -852,6 +862,8 @@ def update_availability(
     start = parse_utc(start_at_utc)
     if not is_future(start):
         raise MentorValidationError("Availability must be in the future.")
+    if start > utc_now() + timedelta(days=365):
+        raise MentorValidationError("Availability must be within the next year.")
     end = start + timedelta(minutes=duration)
     start_iso = to_utc_iso(start)
     end_iso = to_utc_iso(end)
@@ -1054,9 +1066,20 @@ def create_booking(
                 )
                 break
             except sqlite3.IntegrityError as error:
+                conflict = connection.execute(
+                    """
+                    SELECT 1 FROM mentor_bookings
+                    WHERE availability_id = ? AND status IN (?, ?)
+                    """,
+                    (availability_id, BOOKING_PENDING, BOOKING_CONFIRMED),
+                ).fetchone()
+                if conflict:
+                    raise MentorConflictError(
+                        "That time is no longer available. Choose another slot."
+                    ) from error
                 if attempt == 3:
                     raise MentorConflictError(
-                        "That time was just booked by another user. Choose another slot."
+                        "A booking could not be created. Please try again."
                     ) from error
                 reference = new_booking_reference()
 

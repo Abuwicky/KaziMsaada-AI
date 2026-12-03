@@ -182,6 +182,17 @@ def export_owner_data(
                 (owner,),
             )
         )
+        cv_application_rows = _without_owner(
+            _rows(
+                connection,
+                """
+                SELECT * FROM cv_applications
+                WHERE owner_id = ?
+                ORDER BY updated_at
+                """,
+                (owner,),
+            )
+        )
 
     drafts = []
     for row in draft_rows:
@@ -199,6 +210,16 @@ def export_owner_data(
             }
         )
 
+    cv_applications = []
+    for row in cv_application_rows:
+        try:
+            snapshot = json.loads(row.get("cv_snapshot_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            snapshot = {}
+        row.pop("cv_snapshot_json", None)
+        row["cv_snapshot"] = snapshot
+        cv_applications.append(row)
+
     return {
         "format_version": 1,
         "exported_at": _now(),
@@ -213,6 +234,7 @@ def export_owner_data(
         "mentor_bookings": bookings,
         "mentor_feedback": feedback,
         "cv_drafts": drafts,
+        "cv_applications": cv_applications,
         "cv_files": _cv_files(owner),
     }
 
@@ -315,6 +337,9 @@ def delete_owner_data(
         drafts = connection.execute(
             "SELECT COUNT(*) FROM cv_drafts WHERE owner_id = ?", (owner,)
         ).fetchone()[0]
+        cv_applications_count = connection.execute(
+            "SELECT COUNT(*) FROM cv_applications WHERE owner_id = ?", (owner,)
+        ).fetchone()[0]
 
         approved_applications = connection.execute(
             """
@@ -382,6 +407,7 @@ def delete_owner_data(
         "mentor_bookings": bookings,
         "mentor_feedback": feedback,
         "cv_drafts": drafts,
+        "cv_applications": cv_applications_count,
         "cv_files": cv_files,
         "kept_mentor_directory_entries": len(approved_ids),
     }

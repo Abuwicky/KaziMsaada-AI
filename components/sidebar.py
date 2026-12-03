@@ -153,9 +153,11 @@ def render_sidebar(profiles: list[dict]) -> str:
             st.code(str(current_cv_dir()), language=None)
             st.caption(persistence_note())
             st.caption(
-                "When AI practice features are enabled, only the interview practice "
-                "details needed for that action are sent to the configured provider. "
-                "Profile and CV documents are not sent."
+                "When AI practice features are enabled, only the details needed for "
+                "that action are sent to the configured provider. AI-tailored "
+                "assessments send the selected area or skill, method, and an inferred "
+                "experience band, never profile text, a skills list, a CV, or "
+                "assessment answers."
             )
 
     return st.session_state["page"]

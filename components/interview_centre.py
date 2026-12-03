@@ -65,6 +65,12 @@ def interview_centre_profile_scope(profile: dict | None) -> str:
     return profile_id or NO_ACTIVE_PROFILE_SCOPE
 
 
+def _render_load_error(error: Exception) -> None:
+    st.error("Saved practice data could not be loaded. Please try again.")
+    with st.expander("Technical details"):
+        st.code(f"{type(error).__name__}: {error}", language=None)
+
+
 def interview_centre_state_key(profile_scope: str, name: str) -> str:
     return f"mock_interview::{profile_scope}::{name}"
 
@@ -133,7 +139,11 @@ def render_interview_centre(profile: dict | None) -> None:
 
     active_id = st.session_state.get(active_key)
     if active_id:
-        session = get_session(active_id, profile_id)
+        try:
+            session = get_session(active_id, profile_id)
+        except sqlite3.Error as error:
+            _render_load_error(error)
+            return
         if session is None:
             st.session_state.pop(active_key, None)
         elif session["status"] == SESSION_IN_PROGRESS:
@@ -146,7 +156,11 @@ def render_interview_centre(profile: dict | None) -> None:
 
     review_id = st.session_state.get(review_key)
     if review_id:
-        session = get_session(review_id, profile_id)
+        try:
+            session = get_session(review_id, profile_id)
+        except sqlite3.Error as error:
+            _render_load_error(error)
+            return
         if session is None:
             st.session_state.pop(review_key, None)
         else:

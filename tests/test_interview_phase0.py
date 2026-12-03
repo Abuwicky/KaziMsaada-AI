@@ -31,6 +31,8 @@ from components.career_pages import (  # noqa: E402
     interview_star_store_key,
     interview_star_widget_key,
     render_interview_page,
+    _match_pathway,
+    _render_self_assessment,
 )
 
 
@@ -243,6 +245,32 @@ class InterviewKeyTests(unittest.TestCase):
                 "Plan your route and leave enough travel time.",
             ],
         )
+
+
+class CareerPageHelperTests(unittest.TestCase):
+    def test_pathway_aliases_use_word_boundaries(self) -> None:
+        profile = {
+            "career_interest": "start a course in my district immediately",
+            "education": "",
+            "experience": "",
+            "skills": [],
+        }
+        self.assertIsNone(_match_pathway(profile))
+
+    def test_pathway_matches_a_real_alias(self) -> None:
+        profile = {
+            "career_interest": "I want an ICT support role",
+            "education": "",
+            "experience": "",
+            "skills": [],
+        }
+        self.assertEqual(_match_pathway(profile), "ICT and digital services")
+
+    def test_self_assessment_widgets_are_profile_scoped(self) -> None:
+        source = inspect.getsource(_render_self_assessment)
+        self.assertIn('key=f"skills_strengths_{profile_scope}"', source)
+        self.assertIn('key=f"skills_develop_{profile_scope}"', source)
+        self.assertIn('key=f"skills_save_profile_{profile_scope}"', source)
 
 
 class InterviewPageSafetyTests(unittest.TestCase):

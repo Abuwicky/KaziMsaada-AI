@@ -317,6 +317,7 @@ class CvTests(unittest.TestCase):
             self.assertTrue(result["txt_path"].exists())
             self.assertTrue(result["pdf_path"].exists())
             self.assertIn("Test_Applicant_ICT_Support_Officer_CV", result["filename"])
+            self.assertIn("_graduate_", result["filename"])
             self.assertEqual(result["txt_path"].read_text(encoding="utf-8"), result["content"])
 
             records = list_saved_cvs(cv_dir)

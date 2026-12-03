@@ -84,6 +84,15 @@ def _key(profile: dict | None, name: str) -> str:
     return f"mentor::{_profile_scope(profile)}::{name}"
 
 
+def _nairobi_today() -> date:
+    return datetime.now(NAIROBI_TZ).date()
+
+
+def _safe_inline(value: object) -> str:
+    escaped = html.escape(str(value or ""))
+    return escaped.replace("[", "&#91;").replace("]", "&#93;")
+
+
 def _notify(message: str, kind: str = "success") -> None:
     st.session_state[NOTICE_KEY] = {"message": message, "kind": kind}
 
@@ -128,6 +137,15 @@ def _render_error(error: Exception) -> None:
         st.error("Something went wrong. No data was changed.")
         with st.expander("Technical details"):
             st.code(f"{type(error).__name__}: {error}", language=None)
+
+
+def _render_read_error(error: Exception) -> None:
+    if isinstance(error, MentorError):
+        st.error(str(error))
+    else:
+        st.error("The mentor centre could not load this section. Please try again.")
+    with st.expander("Technical details"):
+        st.code(f"{type(error).__name__}: {error}", language=None)
 
 
 def _status_class(status: str) -> str:
@@ -207,18 +225,22 @@ def _render_booking_meta(booking: dict, *, perspective: str) -> None:
         """,
         unsafe_allow_html=True,
     )
-    st.markdown(f"**What they need help with:** {booking.get('purpose', '')}")
+    st.markdown(
+        f"**What they need help with:** {_safe_inline(booking.get('purpose', ''))}"
+    )
     if booking.get("target_job_role"):
-        st.caption(f"Target role: {booking.get('target_job_role')}")
+        st.caption(f"Target role: {_safe_inline(booking.get('target_job_role'))}")
     if booking.get("reschedule_requested_at"):
         st.info(
-            f"Reschedule requested: {booking.get('reschedule_note', '')}"
+            f"Reschedule requested: {_safe_inline(booking.get('reschedule_note', ''))}"
         )
     if booking.get("cancellation_reason"):
-        st.caption(f"Cancellation reason: {booking.get('cancellation_reason')}")
+        st.caption(
+            f"Cancellation reason: {_safe_inline(booking.get('cancellation_reason'))}"
+        )
     if booking.get("mentor_recommendations"):
         st.markdown("**Mentor recommendations**")
-        st.write(booking.get("mentor_recommendations"))
+        st.markdown(_safe_inline(booking.get("mentor_recommendations")))
 
 
 def _render_meeting_link(booking: dict, *, perspective: str) -> None:
@@ -277,16 +299,19 @@ def render_mentor_centre(profile: dict | None) -> None:
         width="stretch",
     )
 
-    if section == "Find a mentor":
-        _render_find_mentor(profile)
-    elif section == "My meetings":
-        _render_my_meetings(profile)
-    elif section == "Mentor workspace":
-        _render_mentor_workspace()
-    elif section == "Apply to mentor":
-        _render_application_form(profile)
-    elif section == "Admin review":
-        _render_admin_review()
+    try:
+        if section == "Find a mentor":
+            _render_find_mentor(profile)
+        elif section == "My meetings":
+            _render_my_meetings(profile)
+        elif section == "Mentor workspace":
+            _render_mentor_workspace()
+        elif section == "Apply to mentor":
+            _render_application_form(profile)
+        elif section == "Admin review":
+            _render_admin_review()
+    except (sqlite3.Error, MentorError) as error:
+        _render_read_error(error)
 
 
 def _render_find_mentor(profile: dict | None) -> None:
@@ -678,7 +703,7 @@ def _render_mentor_dashboard(mentor: dict) -> None:
 def _render_mentor_availability(mentor: dict) -> None:
     sub_section("Add availability")
     st.caption("Times are entered in Africa/Nairobi and stored in UTC.")
-    minimum_date = date.today() + timedelta(days=1)
+    minimum_date = _nairobi_today() + timedelta(days=1)
     with st.form("mentor_add_availability_form", clear_on_submit=False):
         day = st.date_input("Date", value=minimum_date, min_value=minimum_date)
         start_time = st.time_input("Start time (EAT)", value=time(9, 0))
@@ -728,7 +753,7 @@ def _render_availability_editor(mentor: dict, slot: dict, local: datetime) -> No
         day = st.date_input(
             "New date",
             value=local.date(),
-            min_value=date.today(),
+            min_value=_nairobi_today(),
             key=f"mentor_slot_date_{key}",
         )
         start_time = st.time_input(

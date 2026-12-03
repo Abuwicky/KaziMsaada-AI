@@ -51,9 +51,10 @@ def get_database_connection(
     path = Path(db_path) if db_path is not None else DATABASE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    connection = sqlite3.connect(path)
+    connection = sqlite3.connect(path, timeout=5)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 5000")
 
     try:
         yield connection
@@ -69,6 +70,7 @@ def initialize_database(db_path: str | Path | None = None) -> None:
     """Create the required tables if they do not already exist."""
 
     with get_database_connection(db_path) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS job_seekers (
@@ -125,6 +127,35 @@ def initialize_database(db_path: str | Path | None = None) -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_cv_drafts_owner_updated
             ON cv_drafts(owner_id, updated_at DESC)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cv_applications (
+                application_id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                employer TEXT NOT NULL DEFAULT '',
+                target_role TEXT NOT NULL,
+                job_ad TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (status IN (
+                        'draft', 'applied', 'interview', 'offered',
+                        'rejected', 'withdrawn'
+                    )),
+                cv_snapshot_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (profile_id)
+                    REFERENCES job_seekers(profile_id)
+                    ON DELETE CASCADE
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_cv_applications_owner_profile_updated
+            ON cv_applications(owner_id, profile_id, updated_at DESC)
             """
         )
         connection.execute(
@@ -224,12 +255,15 @@ def initialize_database(db_path: str | Path | None = None) -> None:
                 target_id TEXT NOT NULL,
                 skill_category TEXT NOT NULL,
                 content_version TEXT NOT NULL,
+                attempt_number INTEGER NOT NULL DEFAULT 1,
                 question_ids TEXT NOT NULL DEFAULT '[]',
+                question_snapshot_json TEXT NOT NULL DEFAULT '[]',
                 status TEXT NOT NULL DEFAULT 'in_progress'
                     CHECK (status IN ('in_progress', 'completed')),
                 score REAL
                     CHECK (score IS NULL OR (score >= 0 AND score <= 100)),
                 proficiency_level TEXT,
+                time_spent_seconds INTEGER,
                 started_at TEXT NOT NULL,
                 completed_at TEXT,
                 created_at TEXT NOT NULL,
@@ -256,6 +290,7 @@ def initialize_database(db_path: str | Path | None = None) -> None:
                     CHECK (is_correct IS NULL OR is_correct IN (0, 1)),
                 score_awarded REAL,
                 feedback TEXT NOT NULL DEFAULT '{}',
+                time_spent_seconds INTEGER,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (assessment_id)
                     REFERENCES skill_assessments(assessment_id)
@@ -263,6 +298,32 @@ def initialize_database(db_path: str | Path | None = None) -> None:
                 UNIQUE (assessment_id, question_id)
             )
             """
+        )
+        # Additive migration for assessments created before AI-tailored question
+        # snapshots, attempt numbering, and per-question timing were introduced.
+        _ensure_column(
+            connection,
+            "skill_assessments",
+            "attempt_number",
+            "INTEGER NOT NULL DEFAULT 1",
+        )
+        _ensure_column(
+            connection,
+            "skill_assessments",
+            "question_snapshot_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )
+        _ensure_column(
+            connection,
+            "skill_assessments",
+            "time_spent_seconds",
+            "INTEGER",
+        )
+        _ensure_column(
+            connection,
+            "skill_assessment_responses",
+            "time_spent_seconds",
+            "INTEGER",
         )
         connection.execute(
             """

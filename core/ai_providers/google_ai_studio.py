@@ -26,6 +26,7 @@ from ..ai_client import (
 
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 _MAX_RESPONSE_BYTES = 1_000_000
+_MAX_PROMPT_CHARS = 20_000
 _MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 # Gemini sometimes returns a transient 429/5xx response while a model is busy.
 _REQUEST_ATTEMPTS = 3
@@ -349,7 +350,7 @@ class GoogleAIStudioProvider:
             },
         }
 
-    def _post_generate_content(self, body: dict[str, Any]) -> Mapping[str, Any]:
+    def _post_generate_text(self, body: dict[str, Any]) -> str:
         url = f"{_ENDPOINT}/{quote(self._model, safe='._-')}:generateContent"
         raw = b""
         for attempt in range(_REQUEST_ATTEMPTS):
@@ -404,7 +405,50 @@ class GoogleAIStudioProvider:
                 "The AI provider returned an unreadable response."
             ) from None
 
-        return _parse_json_object(_extract_text(payload))
+        return _extract_text(payload)
+
+    def _post_generate_content(self, body: dict[str, Any]) -> Mapping[str, Any]:
+        return _parse_json_object(self._post_generate_text(body))
+
+    def _text_body(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+    ) -> dict[str, Any]:
+        system_text = str(system_prompt or "").strip()
+        user_text = str(user_prompt or "").strip()
+        if not system_text or not user_text:
+            raise AIProviderError("The AI prompt is empty.")
+        if len(system_text) + len(user_text) > _MAX_PROMPT_CHARS:
+            raise AIProviderError("The AI request is too long.")
+
+        max_tokens = max(
+            512,
+            min(4096, int(self._settings.max_output_chars)),
+        )
+        try:
+            requested_temperature = float(temperature)
+        except (TypeError, ValueError):
+            requested_temperature = 0.25
+        requested_temperature = max(0.0, min(1.0, requested_temperature))
+
+        return {
+            "systemInstruction": {
+                "parts": [{"text": system_text}],
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": user_text}],
+                }
+            ],
+            "generationConfig": {
+                "temperature": requested_temperature,
+                "maxOutputTokens": max_tokens,
+                "responseMimeType": "application/json",
+            },
+        }
 
     def generate_feedback(
         self,
@@ -413,6 +457,18 @@ class GoogleAIStudioProvider:
         """Request structured, non-scoring feedback from Google AI Studio."""
 
         return self._post_generate_content(self._request_body(request))
+
+    def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+    ) -> str:
+        """Return raw JSON text for an explicit, privacy-safe prompt."""
+
+        return self._post_generate_text(
+            self._text_body(system_prompt, user_prompt, temperature)
+        )
 
     def generate_question(
         self,

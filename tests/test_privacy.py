@@ -19,6 +19,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.cv import cv_file_stem  # noqa: E402
+from core.cv_applications import (  # noqa: E402
+    CvApplicationError,
+    list_cv_applications,
+    load_cv_application,
+    save_cv_application,
+)
 from core.cv_drafts import (  # noqa: E402
     delete_cv_draft,
     load_cv_draft,
@@ -233,14 +239,109 @@ class CvDraftTests(PrivacyTestBase):
             self.assertEqual(load_cv_draft(alice["profile_id"], self.db_path), {})
 
 
+class CvApplicationTests(PrivacyTestBase):
+    def test_application_snapshot_round_trip_and_update(self) -> None:
+        profile = self.make_profile()
+        saved = save_cv_application(
+            profile["profile_id"],
+            "ICT Support Officer",
+            "We need troubleshooting and customer care.",
+            {"document": {"name": "Alice Applicant"}, "template": "classic"},
+            employer="Example Organisation",
+            db_path=self.db_path,
+        )
+
+        self.assertEqual(saved["status"], "draft")
+        self.assertEqual(saved["cv_snapshot"]["document"]["name"], "Alice Applicant")
+        self.assertEqual(len(list_cv_applications(profile["profile_id"], self.db_path)), 1)
+        loaded = load_cv_application(
+            saved["application_id"], profile["profile_id"], self.db_path
+        )
+        self.assertEqual(loaded["job_ad"], "We need troubleshooting and customer care.")
+
+        updated = save_cv_application(
+            profile["profile_id"],
+            "ICT Support Officer",
+            "Updated job requirements.",
+            {"document": {"name": "Alice Applicant"}, "template": "modern"},
+            employer="Example Organisation",
+            status="applied",
+            application_id=saved["application_id"],
+            db_path=self.db_path,
+        )
+        self.assertEqual(updated["status"], "applied")
+        self.assertEqual(updated["cv_snapshot"]["template"], "modern")
+        self.assertEqual(len(list_cv_applications(profile["profile_id"], self.db_path)), 1)
+
+    def test_application_records_are_owner_scoped(self) -> None:
+        with owner_scope("alice"):
+            profile = self.make_profile()
+            application = save_cv_application(
+                profile["profile_id"],
+                "ICT Support Officer",
+                "Troubleshooting is required.",
+                {"document": {}},
+                db_path=self.db_path,
+            )
+
+        with owner_scope("bob"):
+            with self.assertRaises(CvApplicationError):
+                list_cv_applications(profile["profile_id"], self.db_path)
+            self.assertIsNone(
+                load_cv_application(
+                    application["application_id"],
+                    profile["profile_id"],
+                    self.db_path,
+                )
+            )
+
+    def test_application_requires_owned_profile_and_valid_status(self) -> None:
+        with owner_scope("alice"):
+            profile = self.make_profile()
+        with owner_scope("bob"):
+            with self.assertRaises(CvApplicationError):
+                save_cv_application(
+                    profile["profile_id"],
+                    "ICT Support Officer",
+                    "Troubleshooting is required.",
+                    {"document": {}},
+                    db_path=self.db_path,
+                )
+
+        with owner_scope("alice"):
+            with self.assertRaises(CvApplicationError):
+                save_cv_application(
+                    profile["profile_id"],
+                    "ICT Support Officer",
+                    "Troubleshooting is required.",
+                    {"document": {}},
+                    status="unknown",
+                    db_path=self.db_path,
+                )
+
+
 class PrivacyControlTests(PrivacyTestBase):
     def test_export_contains_only_the_current_owner(self) -> None:
         with owner_scope("alice"):
             alice = self.make_profile()
             save_cv_draft(alice["profile_id"], {"summary": "Alice draft"}, self.db_path)
+            save_cv_application(
+                alice["profile_id"],
+                "ICT Support Officer",
+                "Troubleshooting is required.",
+                {"document": {"name": "Alice Applicant"}},
+                db_path=self.db_path,
+            )
         with owner_scope("bob"):
             bob = self.make_profile(OTHER_PROFILE)
             save_cv_draft(bob["profile_id"], {"summary": "Bob draft"}, self.db_path)
+            save_cv_application(
+                bob["profile_id"],
+                "Customer Service Officer",
+                "Customer care is required.",
+                {"document": {"name": "Bob Applicant"}},
+                db_path=self.db_path,
+            )
 
         with owner_scope("alice"):
             export = export_owner_data(db_path=self.db_path)
@@ -249,6 +350,12 @@ class PrivacyControlTests(PrivacyTestBase):
         self.assertEqual(export["profiles"][0]["name"], "Alice Applicant")
         self.assertEqual(len(export["cv_drafts"]), 1)
         self.assertEqual(export["cv_drafts"][0]["draft"]["summary"], "Alice draft")
+        self.assertEqual(len(export["cv_applications"]), 1)
+        self.assertEqual(
+            export["cv_applications"][0]["cv_snapshot"]["document"]["name"],
+            "Alice Applicant",
+        )
+        self.assertNotIn("owner_id", export["cv_applications"][0])
         self.assertNotIn("owner_id", export["profiles"][0])
         self.assertNotIn("draft_json", export["cv_drafts"][0])
 
@@ -259,6 +366,13 @@ class PrivacyControlTests(PrivacyTestBase):
         with owner_scope("alice"):
             alice = self.make_profile()
             save_cv_draft(alice["profile_id"], {"summary": "Alice draft"}, self.db_path)
+            save_cv_application(
+                alice["profile_id"],
+                "ICT Support Officer",
+                "Troubleshooting is required.",
+                {"document": {"name": "Alice Applicant"}},
+                db_path=self.db_path,
+            )
             alice_cv = current_cv_dir()
             alice_cv.mkdir(parents=True, exist_ok=True)
             (alice_cv / "alice.pdf").write_bytes(b"pdf")
@@ -276,6 +390,7 @@ class PrivacyControlTests(PrivacyTestBase):
 
         self.assertEqual(deleted["profiles"], 1)
         self.assertEqual(deleted["cv_drafts"], 1)
+        self.assertEqual(deleted["cv_applications"], 1)
         self.assertEqual(deleted["cv_files"], 1)
         self.assertFalse((alice_cv / "alice.pdf").exists())
 

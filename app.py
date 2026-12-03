@@ -56,6 +56,7 @@ def _friendly_failure(title: str, message: str, error: Exception | None = None) 
         with st.expander("Technical details"):
             st.code(f"{type(error).__name__}: {error}", language=None)
     if st.button("Try again", key="global_retry"):
+        _bootstrap_database.clear()
         st.rerun()
 
 
@@ -138,6 +139,9 @@ if migration_result.get("status") in {"source_error", "database_error"}:
             f"Detail: {migration_result.get('error')}",
             language=None,
         )
+    if st.button("Retry migration", key="retry_migration"):
+        _bootstrap_database.clear()
+        st.rerun()
 
 page = render_sidebar(profiles)
 show_flash()

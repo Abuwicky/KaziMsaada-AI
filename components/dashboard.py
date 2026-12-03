@@ -29,6 +29,11 @@ def _open_profile(profile_id: str) -> None:
 
 
 def _template_for(filename: str) -> str:
+    parts = Path(filename).stem.split("_")
+    if len(parts) >= 4 and all(part.isdigit() for part in parts[-3:]):
+        template_id = parts[-4]
+        if template_id in TEMPLATES:
+            return TEMPLATES[template_id]["name"]
     for template_id, meta in TEMPLATES.items():
         if f"_{template_id}_" in filename:
             return meta["name"]

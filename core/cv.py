@@ -969,10 +969,11 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def _pdf_safe(value) -> str:
-    """Keep only characters ReportLab's built-in fonts can draw (Windows-1252)."""
+    """Keep text extractable with ReportLab's built-in fonts."""
 
     out = []
-    for char in _CONTROL_RE.sub("", str(value)):
+    text = str(value).replace("–", "-").replace("—", "-").replace("•", "-")
+    for char in _CONTROL_RE.sub("", text):
         try:
             char.encode("cp1252")
             out.append(char)
@@ -1231,7 +1232,10 @@ def _pdf_experience(entries: list[dict], theme: dict, st: dict, width: float) ->
         lead_in = [header]
         if second:
             lead_in.append(Paragraph(_t(second), st["e_sub"]))
-        bullets = [Paragraph(_t(item), st["bullet"], bulletText="•") for item in entry["responsibilities"]]
+        bullets = [
+            Paragraph(_t(item), st["bullet"], bulletText="-")
+            for item in entry["responsibilities"]
+        ]
 
         if number:
             flows.append(Spacer(1, m["gap"] * 0.45))
@@ -1255,7 +1259,7 @@ def _pdf_skills(items: list[str], theme: dict, st: dict, width: float) -> list:
         rows = -(-len(items) // columns)
         data = [
             [
-                Paragraph(_t(items[c * rows + r]), st["bullet"], bulletText="•")
+                Paragraph(_t(items[c * rows + r]), st["bullet"], bulletText="-")
                 if c * rows + r < len(items) else ""
                 for c in range(columns)
             ]
@@ -1279,12 +1283,18 @@ def _pdf_body(key: str, document: dict, theme: dict, st: dict, width: float, sid
 
     items = document[key]
     if side:
-        return [Paragraph(_t(item), st["s_bullet"], bulletText="•") for item in items]
+        return [
+            Paragraph(_t(item), st["s_bullet"], bulletText="-")
+            for item in items
+        ]
     if key == "skills":
         return _pdf_skills(items, theme, st, width)
     if key == "languages":
         return [Paragraph(" · ".join(_t(item) for item in items), st["body"])]
-    return [Paragraph(_t(item), st["bullet"], bulletText="•") for item in items]
+    return [
+        Paragraph(_t(item), st["bullet"], bulletText="-")
+        for item in items
+    ]
 
 
 def _pdf_section(key: str, document: dict, theme: dict, st: dict, width: float, side: bool = False) -> list:
@@ -1451,7 +1461,7 @@ def save_cv_bundle(
     cv_content = build_cv_content(profile, cv_data)
 
     filename = (
-        f"{cv_file_stem(profile, cv_data)}_"
+        f"{cv_file_stem(profile, cv_data)}_{template}_"
         f"{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
     )
 
