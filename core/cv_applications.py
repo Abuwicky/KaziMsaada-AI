@@ -163,22 +163,121 @@ def list_cv_applications(
     db_path: str | Path | None = None,
     *,
     owner_id: str | None = None,
+    status: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List application metadata for one owned profile, newest first."""
+    """List application metadata for one owned profile, newest first.
+
+    Pass ``status`` to return only records in that application state.
+    """
 
     owner = normalize_owner_id(owner_id or get_current_owner_id())
+    query = """
+        SELECT application_id, employer, target_role, status, created_at, updated_at
+        FROM cv_applications
+        WHERE profile_id = ? AND owner_id = ?
+    """
+    params: list[Any] = [str(profile_id), owner]
+    if status is not None:
+        state = str(status).strip().casefold()
+        if state not in APPLICATION_STATUSES:
+            raise CvApplicationError("Choose a valid application status.")
+        query += " AND status = ?"
+        params.append(state)
+    query += " ORDER BY updated_at DESC"
+
+    with get_database_connection(db_path) as connection:
+        _require_owned_profile(connection, str(profile_id), owner)
+        rows = connection.execute(query, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def application_status_counts(
+    profile_id: str,
+    db_path: str | Path | None = None,
+    *,
+    owner_id: str | None = None,
+) -> dict[str, int]:
+    """Return a count for every application status for one owned profile."""
+
+    owner = normalize_owner_id(owner_id or get_current_owner_id())
+    counts = {status: 0 for status in APPLICATION_STATUSES}
     with get_database_connection(db_path) as connection:
         _require_owned_profile(connection, str(profile_id), owner)
         rows = connection.execute(
             """
-            SELECT application_id, employer, target_role, status, created_at, updated_at
+            SELECT status, COUNT(*) AS total
             FROM cv_applications
             WHERE profile_id = ? AND owner_id = ?
-            ORDER BY updated_at DESC
+            GROUP BY status
             """,
             (str(profile_id), owner),
         ).fetchall()
-    return [dict(row) for row in rows]
+    for row in rows:
+        status = str(row["status"]).casefold()
+        if status in counts:
+            counts[status] = int(row["total"])
+    return counts
+
+
+def update_cv_application_status(
+    application_id: str,
+    profile_id: str,
+    status: str,
+    db_path: str | Path | None = None,
+    *,
+    owner_id: str | None = None,
+) -> dict[str, Any]:
+    """Change only the status of an owned application; return the fresh record."""
+
+    state = str(status or "").strip().casefold()
+    if state not in APPLICATION_STATUSES:
+        raise CvApplicationError("Choose a valid application status.")
+    owner = normalize_owner_id(owner_id or get_current_owner_id())
+    now = _now()
+
+    with get_database_connection(db_path) as connection:
+        _require_owned_profile(connection, str(profile_id), owner)
+        cursor = connection.execute(
+            """
+            UPDATE cv_applications
+            SET status = ?, updated_at = ?
+            WHERE application_id = ? AND profile_id = ? AND owner_id = ?
+            """,
+            (state, now, str(application_id), str(profile_id), owner),
+        )
+        if cursor.rowcount != 1:
+            raise CvApplicationError("The saved application could not be found.")
+        row = connection.execute(
+            """
+            SELECT *
+            FROM cv_applications
+            WHERE application_id = ? AND profile_id = ? AND owner_id = ?
+            """,
+            (str(application_id), str(profile_id), owner),
+        ).fetchone()
+    return _decode_snapshot(row)
+
+
+def delete_cv_application(
+    application_id: str,
+    profile_id: str,
+    db_path: str | Path | None = None,
+    *,
+    owner_id: str | None = None,
+) -> bool:
+    """Delete one owned application record. Returns whether a row was removed."""
+
+    owner = normalize_owner_id(owner_id or get_current_owner_id())
+    with get_database_connection(db_path) as connection:
+        _require_owned_profile(connection, str(profile_id), owner)
+        cursor = connection.execute(
+            """
+            DELETE FROM cv_applications
+            WHERE application_id = ? AND profile_id = ? AND owner_id = ?
+            """,
+            (str(application_id), str(profile_id), owner),
+        )
+    return cursor.rowcount == 1
 
 
 def load_cv_application(
@@ -206,7 +305,10 @@ def load_cv_application(
 __all__ = [
     "APPLICATION_STATUSES",
     "CvApplicationError",
+    "application_status_counts",
+    "delete_cv_application",
     "list_cv_applications",
     "load_cv_application",
     "save_cv_application",
+    "update_cv_application_status",
 ]

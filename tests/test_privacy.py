@@ -21,9 +21,12 @@ if str(ROOT) not in sys.path:
 from core.cv import cv_file_stem  # noqa: E402
 from core.cv_applications import (  # noqa: E402
     CvApplicationError,
+    application_status_counts,
+    delete_cv_application,
     list_cv_applications,
     load_cv_application,
     save_cv_application,
+    update_cv_application_status,
 )
 from core.cv_drafts import (  # noqa: E402
     delete_cv_draft,
@@ -318,6 +321,106 @@ class CvApplicationTests(PrivacyTestBase):
                     status="unknown",
                     db_path=self.db_path,
                 )
+
+    def test_status_filter_and_counts(self) -> None:
+        profile = self.make_profile()
+        first = save_cv_application(
+            profile["profile_id"],
+            "ICT Support Officer",
+            "Support users and troubleshoot hardware.",
+            {"document": {"name": "Alice Applicant"}},
+            status="applied",
+            db_path=self.db_path,
+        )
+        second = save_cv_application(
+            profile["profile_id"],
+            "Data Clerk",
+            "Maintain accurate records.",
+            {"document": {"name": "Alice Applicant"}},
+            status="draft",
+            db_path=self.db_path,
+        )
+
+        applied = list_cv_applications(
+            profile["profile_id"], self.db_path, status="applied"
+        )
+        self.assertEqual([row["application_id"] for row in applied], [first["application_id"]])
+        draft = list_cv_applications(profile["profile_id"], self.db_path, status="draft")
+        self.assertEqual([row["application_id"] for row in draft], [second["application_id"]])
+
+        counts = application_status_counts(profile["profile_id"], self.db_path)
+        self.assertEqual(counts["applied"], 1)
+        self.assertEqual(counts["draft"], 1)
+        self.assertEqual(counts["offered"], 0)
+        self.assertEqual(sum(counts.values()), 2)
+
+        with self.assertRaises(CvApplicationError):
+            list_cv_applications(profile["profile_id"], self.db_path, status="unknown")
+
+    def test_update_status_without_resubmitting_advert(self) -> None:
+        profile = self.make_profile()
+        saved = save_cv_application(
+            profile["profile_id"],
+            "ICT Support Officer",
+            "Support users and troubleshoot hardware.",
+            {"document": {"name": "Alice Applicant"}},
+            status="applied",
+            db_path=self.db_path,
+        )
+
+        updated = update_cv_application_status(
+            saved["application_id"],
+            profile["profile_id"],
+            "interview",
+            self.db_path,
+        )
+        self.assertEqual(updated["status"], "interview")
+        self.assertEqual(updated["job_ad"], "Support users and troubleshoot hardware.")
+        self.assertEqual(
+            updated["application_id"], saved["application_id"]
+        )
+
+        with self.assertRaises(CvApplicationError):
+            update_cv_application_status(
+                saved["application_id"],
+                profile["profile_id"],
+                "unknown",
+                self.db_path,
+            )
+
+    def test_delete_application_is_owner_and_profile_scoped(self) -> None:
+        with owner_scope("alice"):
+            profile = self.make_profile()
+            saved = save_cv_application(
+                profile["profile_id"],
+                "ICT Support Officer",
+                "Support users and troubleshoot hardware.",
+                {"document": {"name": "Alice Applicant"}},
+                db_path=self.db_path,
+            )
+
+        with owner_scope("bob"):
+            with self.assertRaises(CvApplicationError):
+                delete_cv_application(
+                    saved["application_id"], profile["profile_id"], self.db_path
+                )
+
+        with owner_scope("alice"):
+            self.assertTrue(
+                delete_cv_application(
+                    saved["application_id"], profile["profile_id"], self.db_path
+                )
+            )
+            self.assertIsNone(
+                load_cv_application(
+                    saved["application_id"], profile["profile_id"], self.db_path
+                )
+            )
+            self.assertFalse(
+                delete_cv_application(
+                    saved["application_id"], profile["profile_id"], self.db_path
+                )
+            )
 
 
 class PrivacyControlTests(PrivacyTestBase):

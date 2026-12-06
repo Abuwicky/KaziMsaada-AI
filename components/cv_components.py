@@ -27,6 +27,8 @@ from core.cv import (
 from core.cv_applications import (
     APPLICATION_STATUSES,
     CvApplicationError,
+    application_status_counts,
+    delete_cv_application,
     load_cv_application,
     list_cv_applications,
     save_cv_application,
@@ -1135,51 +1137,78 @@ def _render_saved_cv_applications(
     template: str,
 ) -> None:
     try:
-        applications = list_cv_applications(profile_id)
+        counts = application_status_counts(profile_id)
+    except (CvApplicationError, sqlite3.Error) as error:
+        st.error(f"Saved applications could not be loaded: {error}")
+        return
+    total = sum(counts.values())
+    if not total:
+        return
+
+    st.markdown("**Saved application versions**")
+    breakdown = " · ".join(
+        f"{status.title()} {count}" for status, count in counts.items() if count
+    )
+    st.caption(f"{total} saved version(s) · {breakdown}")
+
+    filter_key = _prepare_widget_state(f"cv_application_filter_{profile_id}", "All")
+    selected_filter = st.selectbox(
+        "Filter by status",
+        options=("All",) + APPLICATION_STATUSES,
+        format_func=lambda value: value if value == "All" else value.title(),
+        key=filter_key,
+    )
+    status_filter = None if selected_filter == "All" else selected_filter
+    try:
+        applications = list_cv_applications(profile_id, status=status_filter)
     except (CvApplicationError, sqlite3.Error) as error:
         st.error(f"Saved applications could not be loaded: {error}")
         return
     if not applications:
+        st.info("No saved versions match this status.")
         return
-    st.markdown("**Saved application versions**")
+
     compare_key = f"cv_application_compare_{profile_id}"
     comparison = st.session_state.get(compare_key)
     current_text = str(build_cv_content(profile, cv_data))
 
-    with st.expander("Open or compare a saved version", expanded=False):
-        for application in applications[:5]:
+    with st.expander("Open, compare or remove a saved version", expanded=False):
+        for application in applications[:10]:
+            application_id = application["application_id"]
+            pending_key = f"cv_application_delete_pending_{profile_id}_{application_id}"
             employer = application["employer"] or "Employer not set"
             st.text(
                 f"{employer} · {application['target_role']} · "
                 f"{application['status'].title()} · "
                 f"{application['updated_at'][:10]}"
             )
-            load_col, compare_col = st.columns(2)
+            load_col, compare_col, delete_col = st.columns(3)
             with load_col:
                 load_clicked = st.button(
                     "Restore this version",
-                    key=f"cv_application_restore_{profile_id}_{application['application_id']}",
+                    key=f"cv_application_restore_{profile_id}_{application_id}",
                     width="stretch",
                 )
             with compare_col:
                 compare_clicked = st.button(
                     "Compare with current",
-                    key=f"cv_application_compare_button_{profile_id}_{application['application_id']}",
+                    key=f"cv_application_compare_button_{profile_id}_{application_id}",
+                    width="stretch",
+                )
+            with delete_col:
+                delete_clicked = st.button(
+                    "Remove" if not st.session_state.get(pending_key) else "Cancel",
+                    key=f"cv_application_delete_{profile_id}_{application_id}",
                     width="stretch",
                 )
 
             if load_clicked:
-                st.session_state[f"cv_restore_pending_{profile_id}"] = (
-                    application["application_id"]
-                )
+                st.session_state[f"cv_restore_pending_{profile_id}"] = application_id
                 st.rerun()
 
             if compare_clicked:
                 try:
-                    saved = load_cv_application(
-                        application["application_id"],
-                        profile_id,
-                    )
+                    saved = load_cv_application(application_id, profile_id)
                 except (CvApplicationError, sqlite3.Error) as error:
                     st.error(f"This version could not be loaded: {error}")
                 else:
@@ -1197,7 +1226,7 @@ def _render_saved_cv_applications(
                             )
                         )
                         comparison = {
-                            "application_id": application["application_id"],
+                            "application_id": application_id,
                             "current_text": current_text,
                             "difference": difference,
                             "saved_template": saved["cv_snapshot"].get(
@@ -1206,6 +1235,48 @@ def _render_saved_cv_applications(
                             "current_template": template,
                         }
                         st.session_state[compare_key] = comparison
+
+            if delete_clicked:
+                if st.session_state.get(pending_key):
+                    st.session_state.pop(pending_key, None)
+                else:
+                    st.session_state[pending_key] = True
+                st.rerun()
+
+            if st.session_state.get(pending_key):
+                st.warning(
+                    "Permanently delete this saved application and its CV snapshot?"
+                )
+                confirm_col, cancel_col = st.columns(2)
+                with confirm_col:
+                    confirm_clicked = st.button(
+                        "Confirm delete",
+                        type="primary",
+                        key=f"cv_application_confirm_delete_{profile_id}_{application_id}",
+                        width="stretch",
+                    )
+                with cancel_col:
+                    cancel_clicked = st.button(
+                        "Keep this version",
+                        key=f"cv_application_cancel_delete_{profile_id}_{application_id}",
+                        width="stretch",
+                    )
+                if confirm_clicked:
+                    try:
+                        deleted = delete_cv_application(application_id, profile_id)
+                    except (CvApplicationError, sqlite3.Error) as error:
+                        st.error(f"The saved version could not be deleted: {error}")
+                    else:
+                        st.session_state.pop(pending_key, None)
+                        st.session_state.pop(compare_key, None)
+                        if deleted:
+                            set_flash("Saved application version deleted.")
+                            st.rerun()
+                        else:
+                            st.warning("That saved version is no longer available.")
+                if cancel_clicked:
+                    st.session_state.pop(pending_key, None)
+                    st.rerun()
 
         if comparison:
             if comparison["current_text"] != current_text:

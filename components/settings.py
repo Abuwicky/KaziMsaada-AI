@@ -23,6 +23,7 @@ from core.auth import (
     workspace_label,
 )
 from core.cv import TEMPLATES, list_saved_cvs
+from core.cv_applications import CvApplicationError, application_status_counts
 from core.database import get_database_connection
 from core.privacy import delete_owner_data, export_owner_data
 from core.workspace import current_cv_dir
@@ -242,6 +243,37 @@ def render_settings_page(profiles: list[dict]) -> None:
                 st.caption(f"Plus {len(cvs) - 6} older CV file(s).")
         else:
             st.caption("No CV files generated yet.")
+
+        sub_section("Applications")
+        application_total = 0
+        application_breakdown: dict[str, int] = {}
+        application_error: Exception | None = None
+        for profile in profiles:
+            try:
+                status_counts = application_status_counts(profile["profile_id"])
+            except (CvApplicationError, sqlite3.Error) as error:
+                application_error = error
+                continue
+            for status, count in status_counts.items():
+                application_breakdown[status] = (
+                    application_breakdown.get(status, 0) + count
+                )
+                application_total += count
+        if application_error is not None:
+            st.caption("Some saved applications could not be loaded.")
+        if application_total:
+            breakdown = " · ".join(
+                f"{status.title()} {count}"
+                for status, count in application_breakdown.items()
+                if count
+            )
+            st.markdown(
+                f"**{application_total} saved version(s)** across "
+                f"{len(profiles)} profile(s)."
+            )
+            st.caption(breakdown)
+        else:
+            st.caption("No saved application versions yet.")
 
         sub_section("Environment")
         st.caption(f"Python {platform.python_version()} · {platform.system()}")

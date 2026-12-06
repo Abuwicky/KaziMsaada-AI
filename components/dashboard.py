@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import html
+import sqlite3
 from pathlib import Path
 
 import streamlit as st
 
 from core.auth import privacy_summary
 from core.cv import TEMPLATES, list_saved_cvs
+from core.cv_applications import (
+    CvApplicationError,
+    application_status_counts,
+    list_cv_applications,
+)
 from core.profiles import profile_completeness
 
 from .ui import (
@@ -78,6 +84,15 @@ def render_dashboard(profiles: list[dict]) -> None:
 
     cvs = list_saved_cvs()
     completeness = profile_completeness(active) if active else 0
+    applications = []
+    application_counts = {}
+    if active:
+        try:
+            application_counts = application_status_counts(active["profile_id"])
+            applications = list_cv_applications(active["profile_id"])
+        except (CvApplicationError, sqlite3.Error):
+            application_counts = {}
+            applications = []
     first_name = str(active.get("name", "")).split()[0] if active else ""
     greeting = f"Welcome back, {html.escape(first_name)}." if first_name else "Build your next opportunity with confidence."
     intro = (
@@ -131,7 +146,12 @@ def render_dashboard(profiles: list[dict]) -> None:
     metrics = [
         ("Saved profiles", len(profiles), "Career profiles in your workspace", "user"),
         ("CVs generated", len(cvs), "PDF documents in your CV library", "file"),
-        ("Career tools", 6, "Profile, CV, interview, skills, guidance, jobs", "compass"),
+        (
+            "Applications tracked",
+            len(applications),
+            "Saved job adverts and CV snapshots",
+            "briefcase",
+        ),
         (
             "Profile strength",
             f"{completeness}%",
@@ -331,3 +351,46 @@ def render_dashboard(profiles: list[dict]) -> None:
             """,
             unsafe_allow_html=True,
         )
+
+    st.markdown('<div class="km-space"></div>', unsafe_allow_html=True)
+    section_header(
+        "Applications",
+        "Saved job adverts and CV versions for the active profile.",
+    )
+    if applications:
+        breakdown = " · ".join(
+            f"{status.title()} {count}"
+            for status, count in application_counts.items()
+            if count
+        )
+        st.caption(f"{len(applications)} tracked · {breakdown}")
+        for application in applications[:3]:
+            employer = html.escape(str(application.get("employer") or "Employer not set"))
+            role = html.escape(str(application.get("target_role") or "Role not set"))
+            status = html.escape(str(application.get("status") or "draft").title())
+            updated = format_date(application.get("updated_at"))
+            st.markdown(
+                f"""
+                <div class="km-recent-row">
+                  <div class="km-recent-avatar">{icon("briefcase", 18)}</div>
+                  <div class="km-recent-copy">
+                    <strong>{employer} · {role}</strong>
+                    <span>{status} · {updated}</span>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        st.button(
+            "Open application tracker",
+            key="dash_open_applications",
+            on_click=go_to,
+            args=("CV Builder",),
+        )
+    elif active:
+        st.info(
+            "No applications saved yet. Use the job-ad matcher in the CV Builder "
+            "to save an application and its CV snapshot."
+        )
+    else:
+        st.info("Create a profile to start tracking job applications.")
