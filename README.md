@@ -46,7 +46,7 @@ If PowerShell blocks activation, run the command directly:
 
 ### Dashboard
 - Branded welcome area and clear navigation.
-- Real metrics from the database and CV folder: saved profiles, generated CVs, available tools, active-profile completeness.
+- Real metrics from the database and CV folder: saved profiles, generated CVs, tracked applications, and active-profile completeness.
 - Working feature cards for all six career tools.
 - Active profile overview, recent profiles, and recent CV documents with PDF downloads.
 - Empty states and first-time guidance.
@@ -70,6 +70,8 @@ If PowerShell blocks activation, run the command directly:
 - **Autosaved drafts:** form changes are saved to an owner-scoped `cv_drafts` record, not only kept in browser session state. The page shows the last autosave time, and the saved draft is reloaded when the same profile and account return.
 - **Rules-based CV strength score:** a completeness and clarity checklist of 100 points, with the three highest-value fixes shown first. It is explicitly not an employer ATS score or a shortlisting guarantee.
 - **Job-ad matcher:** paste an advert to compare recognised skills and keywords with the current CV. It reports present and missing wording, but never edits the CV automatically. A missing skill is added only when the user selects it and confirms it is true.
+- **Saved application versions:** save an application together with the exact job advert, employer, status (`draft`, `applied`, `interview`, `offered`, `rejected`, `withdrawn`), and a CV snapshot. Restore an earlier version or compare it with the current CV; saved versions can be filtered by status and permanently removed after confirmation. Records are owner- and profile-scoped, summarised in the dashboard and Settings, and included in the full data export.
+- **PDF text check:** uses `pypdf` to extract selectable text from the exact downloadable PDF and confirm the name, target role, email, and phone fields survived. It reports missing fields and unreadable characters but does not simulate an employer's ATS.
 - **Bullet coach:** reviews experience bullets for weak openers, action verbs, length, and measurable results. Draft openers are suggestions from the user's own words; the tool never invents a number or achievement.
 - **Cover-letter draft:** generated deterministically from the current CV fields, then shown in an editable box with a text download. The user is reminded to add employer-specific facts and review it before sending.
 - **CV-based interview questions:** practice prompts derived from the target role, skills, education, and experience already in the CV, clearly labelled as practice rather than employer questions.
@@ -203,6 +205,8 @@ KaziMsaada-ia/
 │   ├── cv_drafts.py        # Persistent owner-scoped CV drafts
 │   ├── cv_export.py        # Dependency-free editable DOCX export
 │   ├── cv_insights.py      # Job-ad match, strength score, bullet and letter coaching
+│   ├── cv_applications.py  # Owner-scoped application records and CV snapshots
+│   ├── cv_quality.py       # PDF selectable-text audit for key CV fields
 │   ├── interview.py        # Question bank, selection, local feedback
 │   ├── interview_store.py  # Owner-scoped interview persistence
 │   ├── mentors.py          # Mentor validation, UTC/Nairobi time, booking rules
@@ -211,6 +215,7 @@ KaziMsaada-ia/
 │   ├── skill_assessment.py # Guided assessment bank and deterministic scoring
 │   ├── skill_assessment_store.py  # Owner-scoped guided assessment persistence
 │   ├── ai_client.py        # Provider-neutral AI boundary and registry
+│   ├── ai_assessment_generator.py  # Optional AI-tailored practice assessments
 │   └── ai_providers/
 │       ├── __init__.py     # Built-in adapter registration
 │       └── google_ai_studio.py  # Optional Gemini API adapter
@@ -233,16 +238,20 @@ KaziMsaada-ia/
 │   └── cvs/                # Generated .txt and .pdf CV files
 │       └── users/          # Per-owner folders when sign-in is enabled
 ├── assets/
-│   └── styles.css
+│   ├── styles.css
+│   └── fonts/              # Noto Sans TTF files and OFL licence for PDF output
 ├── tests/
 │   ├── test_auth.py        # Fail-closed sign-in gate and opaque owner IDs
 │   ├── test_core.py
 │   ├── test_interview_phase0.py
 │   ├── test_interview.py
 │   ├── test_skill_assessment.py
+│   ├── test_ai_assessment_generator.py
 │   ├── test_mentor.py
 │   ├── test_privacy.py
 │   ├── test_cv_insights.py
+│   ├── test_cv_components.py
+│   ├── test_cv_quality.py
 │   └── test_ai_provider.py
 ├── requirements.txt
 └── README.md
@@ -262,6 +271,7 @@ The CLI imports the same `core` modules for database access and CV generation. C
 - Interview sessions, responses, and AI follow-up questions use `interview_sessions`, `interview_responses`, and `interview_custom_questions`. They are created safely with `CREATE TABLE IF NOT EXISTS` and indexes, and migration checks can be repeated without deleting existing data.
 - Guided skill assessments use `skill_assessments` and `skill_assessment_responses`. They are added with the same repeatable `CREATE TABLE IF NOT EXISTS` convention, indexes, and foreign keys; existing profiles and interview records are not replaced or deleted.
 - CV drafts use `cv_drafts`, with one autosaved JSON document per profile and owner.
+- Saved applications use `cv_applications`, with one owner- and profile-scoped record per job advert plus a JSON CV snapshot. Status changes, filtering, and deletion stay scoped to the owning account; the Settings export includes these records without the internal owner ID.
 - The Mentor Meeting Centre uses additive tables: `mentor_applications`, `mentor_profiles`, `mentor_access`, `mentor_availability`, `mentor_bookings`, and `mentor_feedback`. Existing profiles, CVs, interviews, and assessments are untouched.
 - Mentor access codes are stored only as salted PBKDF2 hashes. Public mentor projections exclude application IDs, email addresses, access hashes, and booking details.
 - Partial unique indexes prevent two active bookings for one slot, duplicate pending applications for the same email, and duplicate feedback for one booking. A trigger reopens a reserved slot if a profile deletion cascades to its booking.
@@ -322,7 +332,7 @@ Run the core test suite with the project virtual environment:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The suite covers the original core, database, profile and CV behaviour, all ten CV templates for text/HTML/PDF output and metadata, the Phase 0 interview protections, and the Mock Interview Centre question bank, larger sessions, AI follow-up question persistence, session persistence, ownership, completion, cancellation, migrations, AI fallback, STAR model-answer normalisation, and the optional Google AI Studio adapter. Guided-assessment tests cover the 12-skill bank, stable question IDs, correct and incorrect marking, score and proficiency boundaries, practical criteria without automatic scoring, saving, multiple attempts, history, profile isolation, incomplete attempts, duplicate protection, cascade deletion, repeatable migrations, and additive snapshot/timing columns. AI-tailored assessment tests cover practical, knowledge and combined generation, question snapshots, malformed-output fallback, provider capability checks, and a privacy boundary that excludes profile text, skills, CV content and answers. Mentor tests cover application validation and duplicate prevention, approval and rejection, approved-only public visibility, profile updates, access-code authentication and rotation, Nairobi/UTC conversion, availability overlap and editing, double-booking protection, confirmation and rejection, cancellation, rescheduling, private meeting-link validation and permissions, completed-session feedback and duplicate prevention, cross-profile isolation, reservation release after profile deletion, and repeatable additive schema creation. Privacy tests cover owner isolation for profiles, drafts, applications and bookings; additive owner migration; draft round-trips; owner-scoped JSON export; delete-my-data; preservation of the shared mentor directory; and strict fail-closed owner mode. Authentication tests cover cloud fail-closed behaviour, configured sign-in, explicit `require_auth` overrides, and stable opaque owner IDs. CV insight tests cover job-ad matching without mutation, strength scoring, bullet rewriting without invented numbers, cover-letter facts, CV-grounded interview questions, and valid DOCX packaging. Provider tests use local fakes and never call Google or use a real credential. The current suite contains 188 tests.
+The suite covers the original core, database, profile and CV behaviour, all ten CV templates for text/HTML/PDF output and metadata, the Phase 0 interview protections, and the Mock Interview Centre question bank, larger sessions, AI follow-up question persistence, session persistence, ownership, completion, cancellation, migrations, AI fallback, STAR model-answer normalisation, and the optional Google AI Studio adapter. Guided-assessment tests cover the 12-skill bank, stable question IDs, correct and incorrect marking, score and proficiency boundaries, practical criteria without automatic scoring, saving, multiple attempts, history, profile isolation, incomplete attempts, duplicate protection, cascade deletion, repeatable migrations, and additive snapshot/timing columns. AI-tailored assessment tests cover practical, knowledge and combined generation, question snapshots, malformed-output fallback, provider capability checks, and a privacy boundary that excludes profile text, skills, CV content and answers. Mentor tests cover application validation and duplicate prevention, approval and rejection, approved-only public visibility, profile updates, access-code authentication and rotation, Nairobi/UTC conversion, availability overlap and editing, double-booking protection, confirmation and rejection, cancellation, rescheduling, private meeting-link validation and permissions, completed-session feedback and duplicate prevention, cross-profile isolation, reservation release after profile deletion, and repeatable additive schema creation. Privacy tests cover owner isolation for profiles, drafts, applications and bookings; additive owner migration; draft round-trips; owner-scoped JSON export; delete-my-data; preservation of the shared mentor directory; and strict fail-closed owner mode. Authentication tests cover cloud fail-closed behaviour, configured sign-in, explicit `require_auth` overrides, and stable opaque owner IDs. CV insight tests cover job-ad matching without mutation, strength scoring, bullet rewriting without invented numbers, cover-letter facts, CV-grounded interview questions, and valid DOCX packaging. Provider tests use local fakes and never call Google or use a real credential. Application-tracker tests cover snapshot round-trips, status filtering and counts, status-only updates, owner/profile-scoped deletion, export, and delete-my-data. The current suite contains 208 tests.
 
 Check syntax for every Python file:
 
@@ -346,7 +356,7 @@ Verify the web app starts:
 
 ## Notes and next steps
 
-- The CV builder stores generated documents in the current owner's CV folder. Autosaved drafts live in `cv_drafts`. A future version can add a searchable CV record table if users need a longer version history.
+- The CV builder stores generated documents in the current owner's CV folder. Autosaved drafts live in `cv_drafts`, and saved application versions in `cv_applications` provide a per-application snapshot history with filtering, restore, diff, and delete. A future version could add a global, searchable CV version timeline across applications.
 - The Mock Interview Centre stores text practice sessions, responses, and AI follow-up questions. It works with local guidance alone or with the optional Google AI Studio adapter. AI follow-ups are unlimited in practice but have a high safety ceiling of about 1,000 generated questions per session; the user can also complete and start another session.
 - The Mentor Meeting Centre supports human mentor applications, administrator approval, availability, booking, cancellation, rescheduling requests, private meeting links, and post-session feedback. Real video rooms are not generated by the app; mentors supply a validated `https://` link. The next production step is verified mentor identity, email notifications, rate limiting, audit logging, and managed durable storage.
 - The standard guided skill assessment is intentionally deterministic and works without AI. Optional AI tailoring is opt-in, clearly labelled, and separate from the deterministic score; it sends only the selected area or skill, method, and inferred experience band. The guidance and job-search pages can also connect to an AI service later only with explicit consent and without transmitting personal data unnecessarily.
